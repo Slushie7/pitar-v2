@@ -1,0 +1,7 @@
+line-length = 119
+
+[format]
+quote-style = "single"
+
+[lint]
+ignore = ["BLE001", "SIM117"]

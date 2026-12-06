@@ -1,0 +1,2 @@
+#pragma once
+#define PITAR_VERSION "@PROJECT_VERSION@"
