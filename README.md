@@ -278,11 +278,11 @@ git clone git@github.com:Slushie7/pitar.git
 python3 ~/pitar/scripts/patch_pipedal.py -patch
 ```
 
-By default the script expects Pitar's sources in `~/pitar/src` and PiPedal in `~/pipedal`. Both
+By default the script expects Pitar's sources in `~/pitar-v2/src` and PiPedal in `~/pipedal`. Both
 can be given explicitly:
 
 ```bash
-python3 ~/pitar/scripts/patch_pipedal.py -patch ~/pitar/src ~/pipedal
+python3 ~/pitar/scripts/patch_pipedal.py -patch ~/pitar-v2/src ~/pipedal
 ```
 
 The script first checks that every patch can be applied, and changes nothing if one can't. It
@@ -294,12 +294,12 @@ the script warns and asks before patching.
 
 Other commands:
 
-| Command                           | What it does                                                     |
-| --------------------------------- | ---------------------------------------------------------------- |
-| `-test`                           | Dry run: reports whether each patch would apply; changes nothing |
-| `-lib-test`                       | Runs the patch package's own tests                               |
-| `-lib-test ~/pitar/src ~/pipedal` | Also runs the real patches against a temporary copy of PiPedal   |
-| `-help`                           | Lists the commands                                               |
+| Command                              | What it does                                                     |
+| ------------------------------------ | ---------------------------------------------------------------- |
+| `-test`                              | Dry run: reports whether each patch would apply; changes nothing |
+| `-lib-test`                          | Runs the patch package's own tests                               |
+| `-lib-test ~/pitar-v2/src ~/pipedal` | Also runs the real patches against a temporary copy of PiPedal   |
+| `-help`                              | Lists the commands                                               |
 
 If the script reports that a file has an outdated patch version (it was patched by a different
 Pitar version), restore PiPedal's sources and run it again:
@@ -875,7 +875,7 @@ On a PC set up for cross-compiling (see _Cross-Compiling on a PC_), the same pro
 the Pi with the toolchain file; copy `pitar_test` to the Pi to run it:
 
 ```bash
-cmake -S ~/pitar/src -B ~/pitar/build/arm64 -G Ninja \
+cmake -S ~/pitar-v2/src -B ~/pitar/build/arm64 -G Ninja \
       -DCMAKE_TOOLCHAIN_FILE=$HOME/pitar/scripts/cmake/aarch64-rpi5.cmake
 cmake --build ~/pitar/build/arm64
 scp ~/pitar/build/arm64/pitar_test pitar@pitar:~/
@@ -893,7 +893,7 @@ current directory; copy them into `src/epd/ssd1681/` afterwards. Don't edit them
 
 ## Tests
 
-- `python3 scripts/patch_pipedal.py -lib-test ~/pitar/src ~/pipedal` tests the patch package and
+- `python3 scripts/patch_pipedal.py -lib-test ~/pitar-v2/src ~/pipedal` tests the patch package and
   runs the patches against a temporary copy of PiPedal (see _Patch PiPedal_).
 - The review test harness (`pitar-harness`) builds Pitar's sources against fake lgpio and a fake
   PiPedal model and runs named scenarios; see its `HARNESS_README.md`.

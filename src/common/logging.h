@@ -3,60 +3,12 @@
 #include <cstddef>
 #include <format>
 #include <iostream>
-#include <optional>
 #include <source_location>
 #include <string_view>
 #include <type_traits>
 
 namespace pitar
 {
-    inline std::chrono::seconds to_sec(auto duration)
-    {
-        return std::chrono::duration_cast<std::chrono::seconds>(duration);
-    }
-
-    inline std::chrono::milliseconds to_ms(auto duration)
-    {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
-    }
-
-    template <typename T>
-    std::string val_or_alt(const std::optional<T>& val, std::string_view alt = "unknown")
-    {
-        if (!val.has_value())
-            return std::string(alt);
-        return std::format("{}", val.value());
-    }
-
-    inline void str_join(std::string& err_accumulator, std::string_view err,
-                         std::string_view sep = "; ")
-    {
-        if (err.empty())
-            // nothing to add to err
-            return;
-
-        if (!err_accumulator.empty())
-            err_accumulator = std::format("{}{}{}", err_accumulator, sep, err);
-        else
-            err_accumulator = std::string(err);
-    }
-
-    inline std::string str_truncate(std::string_view s, std::size_t max_len)
-    {
-        std::string truncated = std::string(s);
-
-        // max length including ellipsis
-        if (truncated.length() > max_len)
-        {
-            // truncate and add ellipsis
-            const auto dots = std::min(max_len, std::size_t{3});
-            truncated.resize(max_len - dots);
-            truncated.append(dots, '.');
-        }
-
-        return truncated;
-    }
-
     namespace logging
     {
         namespace detail
@@ -64,15 +16,15 @@ namespace pitar
             // Wraps a format string together with the source location of the call site.
             // The converting constructor is what captures the location - default arguments
             // are evaluated at the point of call, which is the whole trick.
-            template <typename... Args> struct fmt_with_loc
+            template <typename... Args> struct format_with_loc
             {
-                std::format_string<Args...> fmt;
+                std::format_string<Args...> fmt_str;
                 std::source_location loc;
 
                 template <typename T>
-                consteval fmt_with_loc(const T& s,
-                                       std::source_location l = std::source_location::current())
-                    : fmt(s), loc(l)
+                consteval format_with_loc(const T& s,
+                                          std::source_location l = std::source_location::current())
+                    : fmt_str(s), loc(l)
                 {
                 }
             };
@@ -123,27 +75,18 @@ namespace pitar
             Error
         };
 
-        // Returns the message of the exception currently being handled.
-        // Only call from inside a catch block. The returned pointer is valid until that catch block
-        // exits.
-        inline const char* ex_what() noexcept
+        // If the PITAR_DEBUG compiler flag is set, writes msg to stdout, prefixed with the
+        // calling function and line. Otherwise, this is a no-op.
+        template <typename... Args>
+        void print_debug(
+            [[maybe_unused]] detail::format_with_loc<std::type_identity_t<Args>...> fmt,
+            [[maybe_unused]] Args&&... args) noexcept
         {
-            try
-            {
-                throw;
-            }
-            catch (const std::exception& e)
-            {
-                return e.what();
-            }
-            catch (const std::exception* e)
-            {
-                return e ? e->what() : "unknown error";
-            }
-            catch (...)
-            {
-                return "unknown error";
-            }
+#ifdef PITAR_DEBUG
+            std::cout << "Pitar [" << location_str(fmt.loc)
+                      << "]: Debug: " << std::format(fmt.fmt, std::forward<Args>(args)...)
+                      << std::endl;
+#endif
         }
 
         inline void print_location(
@@ -161,16 +104,17 @@ namespace pitar
             template <LogLevel Level> struct Logger
             {
                 template <typename... Args>
-                void operator()(detail::fmt_with_loc<std::type_identity_t<Args>...> fmt,
+                void operator()(detail::format_with_loc<std::type_identity_t<Args>...> log_fmt,
                                 Args&&... args) const noexcept
                 {
                     try
                     {
-                        report(Level, std::format(fmt.fmt, std::forward<Args>(args)...), fmt.loc);
+                        report(Level, std::format(log_fmt.fmt_str, std::forward<Args>(args)...),
+                               log_fmt.loc);
                     }
                     catch (...)
                     {
-                        report(Level, "<log formatting failed>", fmt.loc);
+                        report(Level, "<log formatting failed>", log_fmt.loc);
                     }
                 }
             };

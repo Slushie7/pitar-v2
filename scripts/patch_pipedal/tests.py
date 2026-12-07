@@ -1035,14 +1035,8 @@ EXPECT_AFTER_PATCH = {
 
 MANDATORY = [
     patches._patch_alsadriver,
-    patches._patch_unixsocket_hpp,
-    patches._patch_unixsocket_cpp,
-    patches._patch_adminclient_hpp,
-    patches._patch_adminclient_cpp,
-    patches._patch_adminmain_cpp,
     patches._patch_pipedalmodel_hpp,
     patches._patch_pipedalmodel_cpp,
-    patches._patch_control_setters,
     patches._patch_proj_cmakelists,
     patches._patch_src_cmakelists,
     patches._patch_curl_cpp,

@@ -2,8 +2,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import lib
-from .common import ArgumentError, CodeNotFound, PatchFunction, PatchMismatch, PatchNotNeeded
+from .common import ArgumentError, PatchFunction
 from .lib import (
     BlockExtractor,
     SourceFile,
@@ -14,7 +13,7 @@ from .lib import (
     try_patches,
 )
 
-PITAR_SRC_DIR = Path('~/pitar/src').expanduser()
+PITAR_SRC_DIR = Path('~/pitar-v2/src').expanduser()
 PIPEDAL_DIR = Path('~/pipedal').expanduser()
 
 
@@ -34,344 +33,12 @@ def _patch_alsadriver(is_test: bool) -> None:
             )
 
 
-def _patch_unixsocket_hpp(is_test: bool) -> None:
-    """Adds a send/receive timeout to UnixSocket::Connect, and the helpers AdminClient needs to wait
-    for a reply without hanging (GetHandle, IsPeerAlive)"""
-
-    with SourceFile(PIPEDAL_DIR / 'src/UnixSocket.hpp', is_test, 'cpp') as file:
-        file.prepend_code(
-            '#include <string>',
-            '#include <chrono>',
-        )
-
-        file.replace_code(
-            'void Connect(const std::string&remoteSocketName, const std::string &groupPermission = "");',
-            r"""// timeout: applied to send() and recv() on this socket (SO_SNDTIMEO/SO_RCVTIMEO); zero = none
-void Connect(const std::string&remoteSocketName, const std::string &groupPermission = "", std::chrono::milliseconds timeout = std::chrono::milliseconds::zero());""",
-        )
-
-        file.append_code(
-            'void Close();',
-            r"""
-// The socket's file descriptor (-1 when not open), for poll()
-int GetHandle() const;
- 
-// For a connected socket: true while a process is still bound to the remote socket
-bool IsPeerAlive() const;""",
-        )
-
-
-def _patch_unixsocket_cpp(is_test: bool) -> None:
-    """Adds a send/receive timeout to UnixSocket::Connect; Close() marks the socket closed; adds
-    GetHandle and IsPeerAlive"""
-
-    with SourceFile(PIPEDAL_DIR / 'src/UnixSocket.cpp', is_test, 'cpp') as file:
-        file.append_code(
-            'bool UnixSocket::IsOpen() const { return data->socket != -1; }',
-            r"""
-int UnixSocket::GetHandle() const { return data->socket; }
- 
-bool UnixSocket::IsPeerAlive() const
-{
-    // connect() on a fresh datagram socket fails (ECONNREFUSED, or ENOENT once the file is gone)
-    // when no process is bound to the remote socket any more
-    int probe = socket(PF_UNIX, SOCK_DGRAM, 0);
-    if (probe == -1)
-        return true; // can't tell - assume it's alive
-    int rc = connect(probe, (const sockaddr *)&data->remoteAddress, sizeof(data->remoteAddress));
-    close(probe);
-    return rc == 0;
-}""",
-        )
-
-        with BlockExtractor(file, 'void UnixSocket::Close()') as cl:
-            cl.append_code(
-                'unlink(data->localAddress.sun_path);',
-                'data->socket = -1; // so IsOpen() is false and the fd is never closed twice',
-            )
-
-        with BlockExtractor(
-            file, 'void UnixSocket::Connect(const std::string &remoteSocketName, const std::string &permissionGroup)'
-        ) as conn:
-            conn.replace_code(
-                'void UnixSocket::Connect(const std::string &remoteSocketName, const std::string &permissionGroup)',
-                'void UnixSocket::Connect(const std::string &remoteSocketName, const std::string &permissionGroup, std::chrono::milliseconds timeout)',
-            )
-
-            conn.prepend_code(
-                'int e = bind(s, (sockaddr *)&data->localAddress, sizeof(data->localAddress));',
-                r"""if (timeout != std::chrono::milliseconds::zero())
-{
-    struct timeval tv;
-    const auto secs = std::chrono::duration_cast<std::chrono::seconds>(timeout);
-    tv.tv_sec = static_cast<time_t>(secs.count());
-    tv.tv_usec = static_cast<suseconds_t>(std::chrono::duration_cast<std::chrono::microseconds>(timeout - secs).count());
-    if (setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) < 0 ||
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0)
-    {
-        throw UnixSocketException("Failed to configure socket timeout", errno);
-    }
-}
-""",
-            )
-
-
-def _patch_adminclient_hpp(is_test: bool) -> None:
-    """Adds AdminClient::power_led_control, so Pitar can ask pipedaladmind to configure the Pi's power
-    LED, and a WriteMessage overload with a per-call reply deadline"""
-
-    with SourceFile(PIPEDAL_DIR / 'src/AdminClient.hpp', is_test, 'cpp') as file:
-        file.prepend_code(
-            '#include <string>',
-            '#include <chrono>\n#include <string_view>',
-        )
-
-        file.append_code(
-            'bool WriteMessage(const char*message);',
-            'bool WriteMessage(const char*message, std::chrono::milliseconds reply_timeout);',
-        )
-
-        file.prepend_code(
-            'void InstallUpdate(const std::string&filename);',
-            'bool power_led_control(std::string_view speed_name);',
-        )
-
-
-def _patch_adminclient_cpp(is_test: bool) -> None:
-    """AdminClient::WriteMessage: limits each send to the shorter of ADMIN_SEND_TIMEOUT and the
-    request's reply deadline, waits for each reply with a deadline, gives up early if pipedaladmind
-    dies, and closes the socket after any failure (so a late reply can't be read as the answer to a
-    later request). Adds AdminClient::power_led_control."""
-
-    with SourceFile(PIPEDAL_DIR / 'src/AdminClient.cpp', is_test, 'cpp') as file:
-        file.append_code(
-            '#include "CpuGovernor.hpp"',
-            """#include <algorithm>
-#include <cerrno>
-#include <chrono>
-#include <cstring>
-#include <poll.h>
-#include <sys/time.h>""",
-        )
-
-        file.append_code(
-            'const char ADMIN_SOCKET_NAME[] = "/run/pipedal/pipedal_admin";',
-            r"""
-// Pitar: limits on how long an admin request may take. A send only waits when pipedaladmind's
-// queue is full; the reply deadline covers a handler that hangs. A request's send never waits
-// longer than its reply deadline.
-static constexpr auto ADMIN_SEND_TIMEOUT = std::chrono::seconds(5);
-static constexpr auto ADMIN_REPLY_TIMEOUT = std::chrono::seconds(20);
-// The power LED is cosmetic: short deadlines keep a stuck pipedaladmind from holding up
-// pitar::close() (and PiPedal's shutdown) for the full ADMIN_SEND_TIMEOUT + ADMIN_REPLY_TIMEOUT
-static constexpr auto ADMIN_LED_REPLY_TIMEOUT = std::chrono::seconds(2);
-
-// Logs the failure and closes the socket, so the next request reconnects on a fresh socket and a
-// late reply to this one is never read as the answer to a later request.
-static bool admin_request_failed(UnixSocket &socket, const std::string &why)
-{
-    Lv2Log::error(SS("PiPedal Admin service request failed (" << why << ")"));
-    socket.Close();
-    return false;
-}
-
-// Sets how long the next send may wait for room in pipedaladmind's queue. Set per request: the
-// socket is shared, and the LED request needs a shorter limit than PiPedal's own requests.
-static bool admin_set_send_timeout(UnixSocket &socket, std::chrono::milliseconds timeout, std::string *why)
-{
-    using namespace std::chrono;
-    const auto secs = duration_cast<seconds>(timeout);
-    timeval tv{};
-    tv.tv_sec = static_cast<time_t>(secs.count());
-    tv.tv_usec = static_cast<suseconds_t>(duration_cast<microseconds>(timeout - secs).count());
-    if (setsockopt(socket.GetHandle(), SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) < 0)
-    {
-        *why = strerror(errno);
-        return false;
-    }
-    return true;
-}
-
-// Waits up to reply_timeout for pipedaladmind's reply. Returns true once one is ready; false at the
-// deadline, or as soon as pipedaladmind has gone (a blocked datagram recv() isn't woken when the
-// sender dies).
-static bool admin_wait_for_reply(UnixSocket &socket, std::chrono::milliseconds reply_timeout, std::string *why)
-{
-    using namespace std::chrono;
-    const auto deadline = steady_clock::now() + reply_timeout;
-    for (;;)
-    {
-        const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
-        if (left <= 0)
-        {
-            *why = "timed out waiting for a reply";
-            return false;
-        }
-        pollfd pfd{socket.GetHandle(), POLLIN, 0};
-        const int rc = ::poll(&pfd, 1, static_cast<int>(std::min<long long>(left, 1000)));
-        if (rc > 0)
-            return true;
-        if (rc < 0)
-        {
-            if (errno == EINTR)
-                continue;
-            *why = strerror(errno);
-            return false;
-        }
-        if (!socket.IsPeerAlive())
-        {
-            *why = "the service stopped before replying";
-            return false;
-        }
-    }
-}""",
-        )
-
-        with BlockExtractor(file, 'bool AdminClient::WriteMessage(const char *message)') as wm:
-            wm.replace_code(
-                'bool AdminClient::WriteMessage(const char *message)',
-                'bool AdminClient::WriteMessage(const char *message, std::chrono::milliseconds reply_timeout)',
-            )
-
-            wm.replace_code(
-                'socket.Connect(ADMIN_SOCKET_NAME, "pipedal_d");',
-                'socket.Connect(ADMIN_SOCKET_NAME, "pipedal_d", ADMIN_SEND_TIMEOUT);',
-            )
-
-            wm.replace_code(
-                'socket.Send(message, strlen(message));',
-                r"""if (std::string why; !admin_set_send_timeout(socket, std::min<std::chrono::milliseconds>(ADMIN_SEND_TIMEOUT, reply_timeout), &why))
-    return admin_request_failed(socket, why);
-
-try
-{
-    socket.Send(message, strlen(message));
-}
-catch (const std::exception &e)
-{
-    return admin_request_failed(socket, e.what());
-}
- 
-if (std::string why; !admin_wait_for_reply(socket, reply_timeout, &why))
-    return admin_request_failed(socket, why);""",
-            )
-
-            wm.replace_code(
-                'socket.Receive(responseBuffer, sizeof(responseBuffer));',
-                r"""try
-{
-    size_t length = socket.Receive(responseBuffer, sizeof(responseBuffer) - 1);
-    responseBuffer[length] = '\0';
-}
-catch (const std::exception &e)
-{
-    return admin_request_failed(socket, e.what());
-}""",
-            )
-
-        file.prepend_code(
-            'bool AdminClient::WriteMessage(const char *message, std::chrono::milliseconds reply_timeout)',
-            r"""bool AdminClient::WriteMessage(const char *message)
-{
-    return WriteMessage(message, ADMIN_REPLY_TIMEOUT);
-}
-""",
-        )
-
-        file.prepend_code(
-            'void AdminClient::InstallUpdate(const std::string&filename)',
-            r"""bool AdminClient::power_led_control(std::string_view blink_speed)
-{
-    std::stringstream cmd;
-    cmd << "power_led_blink " << blink_speed << "\n";
-    return WriteMessage(cmd.str().c_str(), ADMIN_LED_REPLY_TIMEOUT);
-}
-""",
-        )
-
-
-def _patch_adminmain_cpp(is_test: bool) -> None:
-    """Patches the admin service's message loop to accept Pitar's power-LED-control message, and
-    AdminServer::Stop to reset the power LED"""
-
-    with SourceFile(PIPEDAL_DIR / 'src/AdminMain.cpp', is_test, 'cpp') as file:
-        file.prepend_code(
-            'using namespace std;',
-            '#include "blink/pitarBlinkIO.h"\n',
-        )
-
-        # patch AdminServer::HandleCommand
-        with BlockExtractor(file, 'bool HandleCommand()') as hc:
-            hc.prepend_code(
-                'else if (command == "setJackConfiguration")',
-                r"""else if (command == "power_led_blink")
-{
-    result = pitar::blink_io::power_led_blink_io(args);
-}""",
-            )
-
-        # patch AdminServer::Stop so it resets the Pi's power LED once its service thread has stopped
-        # (no admin command can turn the LED back on after that), even if the join throws.
-        # power_led_blink_io is noexcept, so it's safe in the catch
-        # adminmain.cpp has more than one "void Stop()" - find the correct one to patch
-        found = False
-        for stop_extractor in file.iter_block_extractors('void Stop()'):
-            with stop_extractor as stop:
-                if 'serviceThread->join();' in stop.get_text():
-                    stop.replace_code(
-                        'serviceThread->join();',
-                        r"""try
-{
-    serviceThread->join();
-}
-catch (...)
-{
-    pitar::blink_io::power_led_blink_io("None");
-    throw;
-}
-pitar::blink_io::power_led_blink_io("None");""",
-                    )
-                    found = True
-                    break
-        if not found:
-            raise CodeNotFound('"serviceThread->join()" inside "void Stop(){...}"')
-
-
 def _patch_pipedalmodel_hpp(is_test: bool) -> None:
     with SourceFile(PIPEDAL_DIR / 'src/PiPedalModel.hpp', is_test, 'cpp') as file:
         file.replace_code(
             'void RequestShutdown(bool restart);',
             'bool RequestShutdown(bool restart);',
         )
-
-
-def _patch_control_setters(is_test: bool) -> None:
-    """Add ordinary control-write notifications, including to already patched v0.9.5 hosts."""
-    path = PIPEDAL_DIR / 'src/PiPedalModel.cpp'
-    with SourceFile(path, is_test, 'cpp', patch=False) as file:
-        marker = lib.PATCH_CPP_PAT.search(file.get_text())
-        if marker and marker[1] != lib.PATCH_VER:
-            raise PatchMismatch(path)
-        changed = False
-        for method in ('SetInputVolume', 'SetControl'):
-            with BlockExtractor(file, f'void PiPedalModel::{method}(') as setter:
-                if method == 'SetInputVolume':
-                    call = 'pitar::ScopedControlWrite pitar_write(mutex);'
-                else:
-                    signature = setter.get_text().split(')', 1)[0]
-                    params = signature.split('(', 1)[1].split(',')
-                    if len(params) != 4:
-                        raise CodeNotFound(f'Unexpected {method} signature: {signature}')
-                    item = re.search(r'(\w+)\s*$', params[1])
-                    symbol = re.search(r'(\w+)\s*$', params[2])
-                    if item is None or symbol is None:
-                        raise CodeNotFound(f'Missing {method} parameter name: {signature}')
-                    call = f'pitar::ScopedControlWrite pitar_write(mutex, {item[1]}, {symbol[1]});'
-                if not setter.contains(call):
-                    changed = True
-                    setter.append_code(r'\A[^{]*\{', call, indent=4, find_mode='re')
-        if not changed:
-            raise PatchNotNeeded(path)
 
 
 def _patch_pipedalmodel_cpp(is_test: bool) -> None:
@@ -385,14 +52,6 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
 
         # patch PiPedalModel::Load
         with BlockExtractor(file, 'void PiPedalModel::Load()') as load:
-            # # apply governor patch
-            # GOVERNOR = 'adminClient.MonitorGovernor(storage.GetGovernorSettings());'
-            # load.replace_code(GOVERNOR, '// ' + GOVERNOR)
-            # load.append_code(
-            #     '// ' + GOVERNOR,
-            #     'adminClient.MonitorGovernor("ondemand"); // PATCH: Set RPi\'s frequency governor to ondemand (~10% power savings)',
-            # )
-
             # inject pitar::start hook
             load.append_code(
                 'RestartAudio();',
@@ -599,28 +258,6 @@ def _patch_sysexec_cpp(test: bool) -> None:
             )
 
 
-def _patch_postinst(test: bool) -> None:
-    """Patch PiPedal's .deb postinst to immediately activate the pitar.conf systemd-tmpfile (to create /etc/pitar/ prior to installing PiPedal)"""
-
-    with SourceFile(PIPEDAL_DIR / 'debian/postinst', test, 'shell') as file:
-        file.prepend_code(
-            '/usr/bin/pipedalconfig --install',
-            """/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf || true
-/usr/bin/pipedalconfig --install""",
-        )
-
-
-def _patch_install_sh(test: bool) -> None:
-    """Patch PiPedal's install.sh script to immediately activate the pitar.conf systemd-tmpfile (to create /etc/pitar/ prior to installing PiPedal)"""
-
-    with SourceFile(PIPEDAL_DIR / 'install.sh', test, 'shell') as file:
-        file.prepend_code(
-            'sudo /usr/bin/pipedalconfig --install',
-            """sudo /usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf || true
-sudo /usr/bin/pipedalconfig --install""",
-        )
-
-
 def patch_pipedal(*args) -> None:
     def parse_dir(arg_name: str, dir_str: str) -> Path:
         dir_path = Path(dir_str).expanduser()
@@ -642,7 +279,7 @@ def patch_pipedal(*args) -> None:
     global PITAR_SRC_DIR, PIPEDAL_DIR
     if not args:
         # use default dir paths
-        PITAR_SRC_DIR = Path('~/pitar/src').expanduser()
+        PITAR_SRC_DIR = Path('~/pitar-v2/src').expanduser()
         PIPEDAL_DIR = Path('~/pipedal').expanduser()
     elif len(args) == 2:
         PITAR_SRC_DIR = parse_dir('pitar-src-dir', args[0])
@@ -678,20 +315,12 @@ def patch_pipedal(*args) -> None:
     optional: list[PatchFunction] = []
     mandatory: list[PatchFunction] = [
         _patch_alsadriver,
-        _patch_unixsocket_hpp,
-        _patch_unixsocket_cpp,
-        _patch_adminclient_hpp,
-        _patch_adminclient_cpp,
-        _patch_adminmain_cpp,
         _patch_pipedalmodel_hpp,
         _patch_pipedalmodel_cpp,
-        _patch_control_setters,
         _patch_proj_cmakelists,
         _patch_src_cmakelists,
         _patch_curl_cpp,
         _patch_sysexec_cpp,
-        _patch_postinst,
-        _patch_install_sh,
     ]
 
     copy_to_src = [

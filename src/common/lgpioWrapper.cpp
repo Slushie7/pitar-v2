@@ -16,7 +16,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#include "lgpio_wrapper.h"
+#include "lgpioWrapper.h"
 
 namespace lgpio
 {

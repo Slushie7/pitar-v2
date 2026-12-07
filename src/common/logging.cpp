@@ -6,6 +6,7 @@
 #include <source_location>
 #include <unordered_map>
 
+#include "fmt.h"
 #include "logging.h"
 
 namespace pitar
@@ -14,8 +15,8 @@ namespace pitar
     {
         static void logging_error(const std::source_location& loc) noexcept
         {
-            std::cerr << "Pitar [" << detail::location_str(loc) << "]: Logging error (" << ex_what()
-                      << ")\n";
+            std::cerr << "Pitar [" << detail::location_str(loc) << "]: Logging error ("
+                      << fmt::ex_what() << ")\n";
         }
 
         class LogEntry
@@ -152,7 +153,7 @@ namespace pitar
                         auto msg = std::format(
                             "{} (repeated {} more times in the last {})", entry.get_msg(),
                             meta.suppressed_err_count,
-                            s_since_last_logged.value_or(to_sec(now - meta.last_reported)));
+                            s_since_last_logged.value_or(fmt::to_sec(now - meta.last_reported)));
                         log(LogEntry{entry.get_level(), std::move(msg), entry.get_loc()}, false);
                         return true;
                     }
@@ -196,7 +197,7 @@ namespace pitar
                     {
                         auto& [entry, meta] = *it;
 
-                        auto s_since_last_logged = to_sec(now - meta.last_reported);
+                        auto s_since_last_logged = fmt::to_sec(now - meta.last_reported);
 
                         if (s_since_last_logged >= meta.suppression_period)
                         {
@@ -231,7 +232,7 @@ namespace pitar
                 }
                 catch (...)
                 {
-                    next_check = force_drain(logging::ex_what());
+                    next_check = force_drain(fmt::ex_what());
                 }
             }
 

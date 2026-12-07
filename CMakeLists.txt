@@ -7,7 +7,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     add_compile_options(-mcpu=cortex-a76)
 endif()
 
-configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)
+configure_file(src/common/pitarVersion.h.in src/common/pitarVersion.h @ONLY)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 17)
@@ -34,24 +34,30 @@ endif()
 message(STATUS "Using lgpio: ${LGPIO_LIB}")
 
 add_executable(pitar_test
-    src/audio/pitarAudio.cpp audio/pitarAudio.h
-    src/io/lgpio_wrapper.h
-    src/io/lgpio_wrapper.cpp
-    src/epd/ssd1681/ssd1681.cpp src/epd/ssd1681/ssd1681.h src/epd/ssd1681/fonts.cpp src/epd/ssd1681/fonts.h
-    src/config.h
-    src/hardware.h
-    src/core.h
-    src/epd.h
-    src/screens.h
-    src/main.cpp
-    src/logging.h
-    src/logging.cpp
+    # audio patch
+    src/audio/pitarAudio.cpp src/audio/pitarAudio.h
+
+    # common
+    src/common/config.h src/common/fmt.h src/common/lgpioWrapper.h src/common/lgpioWrapper.cpp
+    src/common/logging.h src/common/logging.cpp src/common/pinout.h src/common/pitarVersion.h.in src/common/screens.h
+
+    # modules/ssd1681
+    src/modules/ssd1681/fonts.h src/modules/ssd1681/fonts.cpp src/modules/ssd1681/ssd1681.h src/modules/ssd1681/ssd1681.cpp
+
+    # modules
+    src/modules/blink.h src/modules/epd.h src/modules/gpio.h src/modules/power.h
+    
+    # stubs
+    src/stubs/PiPedalModel.hpp src/stubs/PiPedalModel.cpp src/stubs/Lv2Log.hpp
+    src/stubs/Pedalboard.hpp src/stubs/Pedalboard.cpp src/stubs/Updater.hpp
+
+    src/pitar.h src/pitar.cpp
 )
 
-# stub/ FIRST so PiPedalModel.hpp and Lv2Log.hpp resolve to the fakes
+# stub/ FIRST so PiPedal stubs resolve to the fakes
 target_include_directories(pitar_test PRIVATE
     ${LGPIO_INCLUDE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}
 )
