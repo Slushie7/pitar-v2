@@ -41,14 +41,15 @@ namespace pitar
             inline const BlinkSpeed& Fast = blink_speeds[3];
         } // namespace speed
 
-        inline bool disabled = false;
-        inline std::optional<BlinkSpeed> current_blink_speed = std::nullopt;
-        constexpr auto MAX_CONSEC_FAILURES = 3;
-        inline int consec_failures = 0;
+        namespace detail
+        {
+            inline bool last_blink_ok = true;
+            inline std::optional<BlinkSpeed> current_blink_speed = std::nullopt;
+        } // namespace detail
 
         inline void power_led_blink(const BlinkSpeed& blink_speed) noexcept
         {
-            if (current_blink_speed == blink_speed || disabled)
+            if (detail::current_blink_speed == blink_speed)
                 return;
 
             // Control the Pi's power LED by writing to sysfs
@@ -82,6 +83,8 @@ namespace pitar
                 }
             };
 
+            bool blink_ok;
+
             try
             {
                 try_config("trigger", blink_speed.trigger);
@@ -92,22 +95,26 @@ namespace pitar
                 if (!blink_speed.ms_off.empty())
                     try_config("delay_off", blink_speed.ms_off);
 
-                current_blink_speed = blink_speed;
-                consec_failures = 0;
+                detail::current_blink_speed = blink_speed;
+                blink_ok = true;
             }
             catch (...)
             {
-                consec_failures++;
+                blink_ok = false;
+            }
+
+            if (blink_ok)
+            {
+                if (!detail::last_blink_ok)
+                    logging::info("Power LED blink speed was configured successfully again");
+                logging::debug("Successfully applied power LED blink speed \"{}\"",
+                               blink_speed.name);
+            }
+            else
                 logging::error("Failed to apply power LED blink speed \"{}\" ({})",
                                blink_speed.name, fmt::ex_what());
-                if (consec_failures >= MAX_CONSEC_FAILURES)
-                {
-                    disabled = true;
-                    logging::warning("Failed to set power LED blink speed {} times in a row - no "
-                                     "further attempts to configure the power LED will be made",
-                                     consec_failures);
-                }
-            }
+
+            detail::last_blink_ok = blink_ok;
         }
 
         inline void power_led_reset() noexcept

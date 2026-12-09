@@ -9,6 +9,12 @@ namespace pitar
 {
     namespace fmt
     {
+#ifdef PITAR_DEBUG
+        inline constexpr bool DEBUG = true;
+#else
+        inline constexpr bool DEBUG = false;
+#endif
+
         inline std::chrono::seconds to_sec(auto duration)
         {
             return std::chrono::duration_cast<std::chrono::seconds>(duration);

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <iostream>
 #include <mutex>
 #include <optional>
 #include <ostream>
@@ -100,6 +101,12 @@ namespace pitar
                 case LogLevel::Error:
                     std::cout << std::format(
                         "Error [{}]: {}\n", detail::location_str(entry.get_loc()), entry.get_msg());
+                    break;
+                case LogLevel::Debug:
+                    if (fmt::DEBUG)
+                        std::cout << std::format("Debug [{}]: {}\n",
+                                                 detail::location_str(entry.get_loc()),
+                                                 entry.get_msg());
                     break;
                 }
             }

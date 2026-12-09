@@ -2,7 +2,6 @@
 #include <chrono>
 #include <cstddef>
 #include <format>
-#include <iostream>
 #include <source_location>
 #include <string_view>
 #include <type_traits>
@@ -72,28 +71,9 @@ namespace pitar
         {
             Info,
             Warning,
-            Error
+            Error,
+            Debug
         };
-
-        // If the PITAR_DEBUG compiler flag is set, writes msg to stdout, prefixed with the
-        // calling function and line. Otherwise, this is a no-op.
-        template <typename... Args>
-        void print_debug(
-            [[maybe_unused]] detail::format_with_loc<std::type_identity_t<Args>...> fmt,
-            [[maybe_unused]] Args&&... args) noexcept
-        {
-#ifdef PITAR_DEBUG
-            std::cout << "Pitar [" << location_str(fmt.loc)
-                      << "]: Debug: " << std::format(fmt.fmt, std::forward<Args>(args)...)
-                      << std::endl;
-#endif
-        }
-
-        inline void print_location(
-            [[maybe_unused]] std::source_location loc = std::source_location::current()) noexcept
-        {
-            std::cout << detail::location_str(loc) << std::endl;
-        }
 
         std::chrono::steady_clock::time_point tick(std::chrono::steady_clock::time_point now,
                                                    bool force = false) noexcept;
@@ -127,5 +107,6 @@ namespace pitar
         inline constexpr detail::Logger<LogLevel::Info> info{};
         inline constexpr detail::Logger<LogLevel::Warning> warning{};
         inline constexpr detail::Logger<LogLevel::Error> error{};
+        inline constexpr detail::Logger<LogLevel::Debug> debug{};
     } // namespace logging
 } // namespace pitar
