@@ -95,8 +95,6 @@ namespace pitar
 
             try
             {
-                std::string err;
-
                 try
                 {
                     if (!detail::max17048.is_open())
@@ -185,11 +183,12 @@ namespace pitar
                     logging::error("MAX17048 fuel gauge could not be read ({})", fmt::ex_what());
                 }
 
-                const bool read_ok = err.empty() && current_read.has_value();
+                const bool read_ok = current_read.has_value();
 
                 // log a transition from failure to success
                 if (read_ok && !detail::last_power_ok)
                     logging::info("MAX17048 fuel gauge was read successfully again");
+
                 detail::last_power_ok = read_ok;
             }
             catch (...)

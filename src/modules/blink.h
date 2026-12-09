@@ -69,50 +69,30 @@ namespace pitar
                                     path, chars_written, payload.size()));
             };
 
-            auto try_config = [&blink_speed, &write_led_sysfs](const std::string& sysfs_filename,
-                                                               const std::string& payload) {
-                try
-                {
-                    write_led_sysfs(sysfs_filename, payload);
-                }
-                catch (...)
-                {
-                    logging::error("Failed to apply power LED blink speed \"{}\" ({})",
-                                   blink_speed.name, fmt::ex_what());
-                    throw;
-                }
-            };
-
             bool blink_ok;
 
             try
             {
-                try_config("trigger", blink_speed.trigger);
+                write_led_sysfs("trigger", blink_speed.trigger);
 
                 if (!blink_speed.ms_on.empty())
-                    try_config("delay_on", blink_speed.ms_on);
+                    write_led_sysfs("delay_on", blink_speed.ms_on);
 
                 if (!blink_speed.ms_off.empty())
-                    try_config("delay_off", blink_speed.ms_off);
+                    write_led_sysfs("delay_off", blink_speed.ms_off);
 
                 detail::current_blink_speed = blink_speed;
                 blink_ok = true;
             }
             catch (...)
             {
+                logging::error("Failed to apply power LED blink speed \"{}\" ({})",
+                               blink_speed.name, fmt::ex_what());
                 blink_ok = false;
             }
 
-            if (blink_ok)
-            {
-                if (!detail::last_blink_ok)
-                    logging::info("Power LED blink speed was configured successfully again");
-                logging::debug("Successfully applied power LED blink speed \"{}\"",
-                               blink_speed.name);
-            }
-            else
-                logging::error("Failed to apply power LED blink speed \"{}\" ({})",
-                               blink_speed.name, fmt::ex_what());
+            if (blink_ok && !detail::last_blink_ok)
+                logging::info("Power LED blink speed was configured successfully again");
 
             detail::last_blink_ok = blink_ok;
         }
