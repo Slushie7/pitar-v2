@@ -92,7 +92,7 @@ def load_version_from_cpp(version_var_name: str, file: Path) -> str:
 
 def read_cmake_project_version(file: Path) -> str:
     with SourceFile(file, True, 'cmake', patch=False) as cml:
-        with BlockExtractor(cml, 'project(', braces='()', implicit_first_brace=True) as proj:
+        with BlockExtractor(cml, 'project(', braces='()', fn_header_ends_with_opening_brace=True) as proj:
             if m := re.search(r'VERSION ([0-9]+\.[0-9]+\.[0-9]+)', proj.get_text()):
                 return m.group(1)
 
@@ -315,7 +315,7 @@ class BlockExtractor:
         fn_header: str,
         header_mode: ReMode = 'str',
         braces: str = '{}',
-        implicit_first_brace: bool = False,
+        fn_header_ends_with_opening_brace: bool = False,
         start: int = 0,
         endswith: str = '',
     ) -> None:
@@ -323,6 +323,7 @@ class BlockExtractor:
         self._source_text: str = source.get_text()
         self._source_type: SourceType = source.get_source_type()
         self._open_children: int = 0
+        self._braces = braces
 
         self._block_text: str = ''  # extracted function block within _source_text
         self._block_start = 0  # block's starting position within _source_text
@@ -333,11 +334,13 @@ class BlockExtractor:
             self._source_text,
             fn_header,
             header_mode,
-            braces,
-            implicit_first_brace,
+            self._braces,
+            fn_header_ends_with_opening_brace,
             start,
             endswith,
         )
+
+        self._fn_header = fn_header[:-1] if fn_header_ends_with_opening_brace else fn_header
 
         self._chars_added = 0
 
@@ -438,6 +441,44 @@ class BlockExtractor:
             self._block_text, find, append, indent, find_mode, re_flags, spacer, count, to_line_end, auto_indent
         )
         self._chars_added += len(self._block_text) - initial_chars
+
+    def add_to_start(
+        self,
+        code: str,
+        indent: int = 4,
+        spacer: str = '\n',
+        auto_indent: bool = True,
+    ) -> None:
+        self._assert_no_children('add_to_start')
+
+        self.append_code(
+            rf'\A{re.escape(self._fn_header)}\s*{self._braces[0]}',
+            code,
+            indent=indent,
+            find_mode='re',
+            spacer=spacer,
+            to_line_end=False,
+            auto_indent=auto_indent,
+        )
+
+    def add_to_end(
+        self,
+        code: str,
+        indent: int = 4,
+        spacer: str = '\n',
+        auto_indent: bool = True,
+    ) -> None:
+        self._assert_no_children('add_to_end')
+
+        self.prepend_code(
+            rf'{self._braces[1]}\Z',
+            code,
+            indent=indent,
+            find_mode='re',
+            spacer=spacer,
+            to_line_start=False,
+            auto_indent=auto_indent,
+        )
 
     def commit(self) -> None:
         self._source.set_text(self.get_patched_source())

@@ -486,7 +486,7 @@ def extract_skips_braces_in_comments_and_literals() -> None:
 @_test
 def extract_cmake_brackets_and_comments() -> None:
     text = 'project(x\n  # ) in a comment\n  "a ) string"\n  [==[ ) bracket ]==]\n  VERSION 1.2.3)\nother()\n'
-    block, _, _ = extract_function_def('cmake', text, 'project(', braces='()', fn_header_includes_first_brace=True)
+    block, _, _ = extract_function_def('cmake', text, 'project(', braces='()', fn_header_ends_with_opening_brace=True)
     _true('whole project() call extracted', block.endswith('VERSION 1.2.3)'))
 
 

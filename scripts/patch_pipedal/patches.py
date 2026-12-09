@@ -53,24 +53,15 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         # patch PiPedalModel::Load
         with BlockExtractor(file, 'void PiPedalModel::Load()') as load:
             # inject pitar::start hook
-            load.append_code(
-                'RestartAudio();',
-                'pitar::start(*this, mutex);',
-            )
+            load.add_to_end('\npitar::start(*this, mutex);')
 
         # patch PiPedalModel::Close
         with BlockExtractor(file, 'void PiPedalModel::Close()') as close:
-            close.prepend_code(
-                'std::unique_ptr<AudioHost> oldAudioHost;',
-                'pitar::close();\n',
-            )
+            close.add_to_start('pitar::close();\n')
 
         # patch PiPedalModel::~PiPedalModel
         with BlockExtractor(file, 'PiPedalModel::~PiPedalModel()') as destruct:
-            destruct.prepend_code(
-                'CancelNetworkChangingTimer();',
-                'pitar::close();\n',
-            )
+            destruct.add_to_start('pitar::close();\n')
 
         # patch PiPedalModel::SetPresetChanged
         # this method fires when a ControlValue changes, a PedalboardItem is enabled/disabled, etc
@@ -79,7 +70,7 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         ) as spc:
             spc.prepend_code(
                 'if (value != this->hasPresetChanged)',
-                '\npitar::on_pedalboard_changed(false);\n',
+                '\npitar::on_pedalboard_changed();\n',  #'\npitar::on_pedalboard_changed(false);\n',
             )
 
         # patch PiPedalModel::FirePedalboardChanged
@@ -90,7 +81,7 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         ) as fpc:
             fpc.append_code(
                 re.escape('subscriber->OnPedalboardChanged(clientId, this->pedalboard);') + r'\s*}',
-                'pitar::on_pedalboard_changed(true);',
+                'pitar::on_pedalboard_changed();',  #'pitar::on_pedalboard_changed(true);',
                 find_mode='re',
             )
 
@@ -164,7 +155,7 @@ set (PITAR_SOURCES
     audio/pitarAudio.cpp audio/pitarAudio.h
     blink/pitarBlink.cpp blink/pitarBlink.h
     common/pitarModule.h
-    common/lgpio_wrapper.cpp common/lgpio_wrapper.h common/pitarIOConfig.h common/pitarLog.cpp common/pitarLog.h
+    modules/lgpio_wrapper.cpp modules/lgpio_wrapper.h common/pitarIOConfig.h common/pitarLog.cpp common/pitarLog.h
     common/pitarTimerManager.cpp common/pitarTimerManager.h common/pitarVersion.h.in common/timer.cpp common/timer.h
     epd/pitarEPD.cpp epd/pitarEPD.h epd/pitarScreens.h
     epd/ssd1681/ssd1681.cpp epd/ssd1681/ssd1681.h epd/ssd1681/fonts.cpp epd/ssd1681/fonts.h
@@ -323,20 +314,16 @@ def patch_pipedal(*args) -> None:
         _patch_sysexec_cpp,
     ]
 
-    copy_to_src = [
-        'pitar.cpp',
-        'pitar.h',
-        'pitar.tmpfiles.conf',
-        'audio',
-        'blink',
-        'common',
-        'config',
-        'epd',
-        'gpio',
-        'power',
-        'worker',
+    copy_to_src: list[Path] = [
+        PITAR_SRC_DIR / src
+        for src in [
+            'pitar.cpp',
+            'pitar.h',
+            'audio',
+            'common',
+            'modules',
+        ]
     ]
-    copy_to_src = [PITAR_SRC_DIR / src for src in copy_to_src]
 
     print('Checking PiPedal source file patchability:')
 

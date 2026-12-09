@@ -10,9 +10,9 @@
 #include <thread>
 #include <utility>
 
-#include "common/lgpio_wrapper.h"
-#include "common/pitarLog.h"
-#include "epd/ssd1681/fonts.h"
+#include "common/fmt.h"
+#include "fonts.h"
+#include "modules/lgpioWrapper/lgpioWrapper.h"
 #include "ssd1681.h"
 
 namespace ssd1681
@@ -71,7 +71,7 @@ namespace ssd1681
         catch (...)
         {
             throw std::runtime_error(std::format("failed to configure SPI{}.{} ({})", spi_bus,
-                                                 spi_ch, pitar::logging::ex_what()));
+                                                 spi_ch, pitar::fmt::ex_what()));
         }
 
         try
@@ -81,8 +81,8 @@ namespace ssd1681
         catch (...)
         {
             std::string err = std::format("failed to open GPIO chip {} ({})", gpio_dev_label,
-                                          pitar::logging::ex_what());
-            pitar::logging::str_join(err, teardown_io());
+                                          pitar::fmt::ex_what());
+            pitar::fmt::str_join(err, teardown_io());
             throw std::runtime_error(err);
         }
 
@@ -96,8 +96,8 @@ namespace ssd1681
         catch (...)
         {
             std::string err =
-                std::format("failed to configure GPIO pin ({})", pitar::logging::ex_what());
-            pitar::logging::str_join(err, teardown_io());
+                std::format("failed to configure GPIO pin ({})", pitar::fmt::ex_what());
+            pitar::fmt::str_join(err, teardown_io());
             throw std::runtime_error(err);
         }
 
@@ -110,8 +110,8 @@ namespace ssd1681
         catch (...)
         {
             std::string err =
-                std::format("full_reset() failed ({}) - aborting", pitar::logging::ex_what());
-            pitar::logging::str_join(err, teardown_io());
+                std::format("full_reset() failed ({}) - aborting", pitar::fmt::ex_what());
+            pitar::fmt::str_join(err, teardown_io());
             throw std::runtime_error(err);
         }
 
@@ -130,7 +130,7 @@ namespace ssd1681
             }
             catch (...)
             {
-                err = std::format("failed to close SPI device ({})", pitar::logging::ex_what());
+                err = std::format("failed to close SPI device ({})", pitar::fmt::ex_what());
             }
 
             auto try_close_pin = [&err](lgpio::Pin*& pin) {
@@ -142,9 +142,9 @@ namespace ssd1681
                     }
                     catch (...)
                     {
-                        pitar::logging::str_join(err, std::format("failed to free pin {} ({})",
-                                                                  pin->get_number(),
-                                                                  pitar::logging::ex_what()));
+                        pitar::fmt::str_join(err,
+                                             std::format("failed to free pin {} ({})",
+                                                         pin->get_number(), pitar::fmt::ex_what()));
                     }
                     // the chip is closed below either way, so the pin can't be used again
                     pin = nullptr;
@@ -161,15 +161,15 @@ namespace ssd1681
             }
             catch (...)
             {
-                pitar::logging::str_join(
-                    err, std::format("failed to close GPIO chip ({})", pitar::logging::ex_what()));
+                pitar::fmt::str_join(
+                    err, std::format("failed to close GPIO chip ({})", pitar::fmt::ex_what()));
             }
 
             return err;
         }
         catch (...)
         {
-            return std::format("teardown_io failed ({})", pitar::logging::ex_what());
+            return std::format("teardown_io failed ({})", pitar::fmt::ex_what());
         }
     }
 
@@ -188,7 +188,7 @@ namespace ssd1681
             }
             catch (...)
             {
-                err = std::format("failed to clear display ({})", pitar::logging::ex_what());
+                err = std::format("failed to clear display ({})", pitar::fmt::ex_what());
             }
         }
 
@@ -200,14 +200,14 @@ namespace ssd1681
             }
             catch (...)
             {
-                pitar::logging::str_join(err, pitar::logging::ex_what());
+                pitar::fmt::str_join(err, pitar::fmt::ex_what());
             }
         }
 
         is_configured = false;
 
         // call teardown_io() and save any error
-        pitar::logging::str_join(err, teardown_io());
+        pitar::fmt::str_join(err, teardown_io());
 
         if (!err.empty())
             throw std::runtime_error(err);
@@ -249,7 +249,7 @@ namespace ssd1681
         catch (...)
         {
             std::string err =
-                std::format("failed to send command 0x{:X} ({})", command, pitar::logging::ex_what());
+                std::format("failed to send command 0x{:X} ({})", command, pitar::fmt::ex_what());
             // leave DC in data mode, as a successful command would
             try
             {
@@ -257,8 +257,8 @@ namespace ssd1681
             }
             catch (...)
             {
-                pitar::logging::str_join(
-                    err, std::format("failed to restore DC ({})", pitar::logging::ex_what()));
+                pitar::fmt::str_join(
+                    err, std::format("failed to restore DC ({})", pitar::fmt::ex_what()));
             }
             throw std::runtime_error(err);
         }
@@ -275,7 +275,7 @@ namespace ssd1681
         catch (...)
         {
             throw std::runtime_error(std::format("failed to send data byte 0x{:X} ({})", payload,
-                                                 pitar::logging::ex_what()));
+                                                 pitar::fmt::ex_what()));
         }
     }
 
@@ -288,7 +288,7 @@ namespace ssd1681
         catch (...)
         {
             throw std::runtime_error(std::format("failed to send {} bytes of data ({})",
-                                                 payload.size(), pitar::logging::ex_what()));
+                                                 payload.size(), pitar::fmt::ex_what()));
         }
     }
 
@@ -347,8 +347,7 @@ namespace ssd1681
         }
         catch (...)
         {
-            throw std::runtime_error(
-                std::format("full_reset failed ({})", pitar::logging::ex_what()));
+            throw std::runtime_error(std::format("full_reset failed ({})", pitar::fmt::ex_what()));
         }
     }
 
@@ -362,7 +361,7 @@ namespace ssd1681
         catch (...)
         {
             throw std::runtime_error(
-                std::format("reset_ram_pos failed ({})", pitar::logging::ex_what()));
+                std::format("reset_ram_pos failed ({})", pitar::fmt::ex_what()));
         }
     }
 
@@ -380,7 +379,7 @@ namespace ssd1681
             }
             catch (...)
             {
-                err = pitar::logging::ex_what();
+                err = pitar::fmt::ex_what();
                 std::this_thread::sleep_for(CMD_TIMEOUT); // wait a little longer
             }
             cmd(0x10, 0x01); // deep sleep
@@ -392,7 +391,7 @@ namespace ssd1681
         }
         catch (...)
         {
-            throw std::runtime_error(std::format("deepsleep failed ({})", pitar::logging::ex_what()));
+            throw std::runtime_error(std::format("deepsleep failed ({})", pitar::fmt::ex_what()));
         }
     }
 

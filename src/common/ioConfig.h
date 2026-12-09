@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 
-#include "epd/ssd1681/ssd1681.h"
+#include "modules/ssd1681/ssd1681.h"
 
 // Pitar Wiring
 
@@ -43,9 +43,7 @@ namespace pitar
         // WeAct Studio 1.54" B/W Epaper Module (SPI)
         // ============================================
 
-        inline constexpr ssd1681::Rotation EPD_ROTATION = ssd1681::Rotation::Rotate_90;
-        inline constexpr int EPD_WIDTH_PX = 200;
-        inline constexpr int EPD_HEIGHT_PX = 200;
+        inline ssd1681::Rotation EPD_ROTATION = ssd1681::Rotation::Rotate_90;
 
         // SCK/SCL pin  -> Physical pin 23
         // MOSI/SDA pin -> Physical pin 19

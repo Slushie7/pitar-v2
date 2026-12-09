@@ -95,12 +95,16 @@ namespace pitar
             std::cout << detail::location_str(loc) << std::endl;
         }
 
-        std::chrono::steady_clock::time_point process_logs(bool force = false) noexcept;
-        std::chrono::steady_clock::time_point drain_logs() noexcept;
-        extern void report(LogLevel level, std::string_view msg, std::source_location loc) noexcept;
+        std::chrono::steady_clock::time_point tick(std::chrono::steady_clock::time_point now,
+                                                   bool force = false) noexcept;
+        std::chrono::steady_clock::time_point drain_logs(
+            std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) noexcept;
 
         namespace detail
         {
+            extern void report(LogLevel level, std::string_view msg,
+                               std::source_location loc) noexcept;
+
             template <LogLevel Level> struct Logger
             {
                 template <typename... Args>

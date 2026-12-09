@@ -255,7 +255,7 @@ def extract_function_def(
     fn_header: str,
     header_mode: ReMode = 'str',
     braces: str = '{}',
-    fn_header_includes_first_brace: bool = False,
+    fn_header_ends_with_opening_brace: bool = False,
     start: int = 0,
     endswith: str = '',
 ) -> tuple[str, int, int]:
@@ -293,7 +293,7 @@ def extract_function_def(
     brace_iter = iter_braces(text, header_stop, BRACE_OPEN, BRACE_CLOSE, skip_pat)
 
     try:
-        if not fn_header_includes_first_brace:
+        if not fn_header_ends_with_opening_brace:
             # first opening brace was not included in the fn_header - find it
             first_brace = next(brace_iter)
             if first_brace.group(0) != BRACE_OPEN:

@@ -8,9 +8,9 @@
 #include <stdexcept>
 #include <utility>
 
-#include "io/ioConfig.h"
 #include "common/pitarLog.h"
 #include "epd/pitarScreens.h"
+#include "io/ioConfig.h"
 #include "ssd1681/ssd1681.h"
 
 #include "pitarEPD.h"
@@ -262,7 +262,7 @@ namespace pitar
                     }
                     catch (...)
                     {
-                        logging::str_join(err, std::format("failed to activate EPD sleep mode ({})",
+                        fmt::str_join(err, std::format("failed to activate EPD sleep mode ({})",
                                                            logging::ex_what()));
                     }
                     logging::error("{}", err);

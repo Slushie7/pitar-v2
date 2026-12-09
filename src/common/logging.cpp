@@ -137,9 +137,9 @@ namespace pitar
             return logs;
         }
 
-        std::chrono::steady_clock::time_point process_logs(bool force) noexcept
+        std::chrono::steady_clock::time_point tick(std::chrono::steady_clock::time_point now,
+                                                   bool force) noexcept
         {
-            auto now = std::chrono::steady_clock::now();
             auto next_check = std::chrono::steady_clock::time_point::max();
 
             auto& logs = get_logs();
@@ -241,53 +241,57 @@ namespace pitar
             return next_check;
         }
 
-        std::chrono::steady_clock::time_point drain_logs() noexcept
+        std::chrono::steady_clock::time_point drain_logs(
+            std::chrono::steady_clock::time_point now) noexcept
         {
-            return process_logs(true);
+            return tick(now, true);
         }
 
-        void report(LogLevel level, std::string_view msg, std::source_location loc) noexcept
+        namespace detail
         {
-            try
+            void report(LogLevel level, std::string_view msg, std::source_location loc) noexcept
             {
-                LogEntry entry{level, std::string(msg), loc};
-
-                std::lock_guard lock(get_log_mtx());
-
                 try
                 {
-                    auto& logs = get_logs();
+                    LogEntry entry{level, std::string(msg), loc};
 
-                    if (entry.get_level() == LogLevel::Info)
-                        // don't suppress Info-level logs
-                        return log(entry, true);
+                    std::lock_guard lock(get_log_mtx());
 
-                    auto it = logs.find(entry);
-                    if (it != logs.end())
+                    try
                     {
-                        // suppressed LogEntry
-                        auto& entry_meta = it->second;
-                        entry_meta.suppressed_err_count++;
+                        auto& logs = get_logs();
+
+                        if (entry.get_level() == LogLevel::Info)
+                            // don't suppress Info-level logs
+                            return log(entry, true);
+
+                        auto it = logs.find(entry);
+                        if (it != logs.end())
+                        {
+                            // suppressed LogEntry
+                            auto& entry_meta = it->second;
+                            entry_meta.suppressed_err_count++;
+                        }
+                        else
+                        {
+                            // non-suppressed LogEntry
+                            log(entry, true);
+
+                            auto now = std::chrono::steady_clock::now();
+                            auto meta = LogEntryMeta{now};
+                            logs.insert_or_assign(entry, meta);
+                        }
                     }
-                    else
+                    catch (...)
                     {
-                        // non-suppressed LogEntry
-                        log(entry, true);
-
-                        auto now = std::chrono::steady_clock::now();
-                        auto meta = LogEntryMeta{now};
-                        logs.insert_or_assign(entry, meta);
+                        log(entry, true); // unthrottled fallback
                     }
                 }
                 catch (...)
                 {
-                    log(entry, true); // unthrottled fallback
+                    logging_error(std::source_location::current());
                 }
-            }
-            catch (...)
-            {
-                logging_error(std::source_location::current());
-            }
-        };
+            };
+        } // namespace detail
     } // namespace logging
 } // namespace pitar

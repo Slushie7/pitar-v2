@@ -152,7 +152,7 @@ which is a plain subtraction with no locks, allocation or logging.
 
 ## The lgpio wrapper
 
-All hardware access goes through `src/common/lgpio_wrapper.h/.cpp`, a C++20 wrapper around the
+All hardware access goes through `src/modules/lgpio_wrapper.h/.cpp`, a C++20 wrapper around the
 lgpio C library. It covers only what Pitar needs: SPI devices, I2C devices, and GPIO input,
 output and edge interrupts ("ISRs") on a GPIO chip. Errors from lgpio become `lgpio::Error`
 exceptions; misuse of the wrapper throws a standard exception. The header documents the

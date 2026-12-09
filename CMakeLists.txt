@@ -38,15 +38,15 @@ add_executable(pitar_test
     src/audio/pitarAudio.cpp src/audio/pitarAudio.h
 
     # common
-    src/common/config.h src/common/fmt.h src/common/lgpioWrapper.h src/common/lgpioWrapper.cpp
-    src/common/logging.h src/common/logging.cpp src/common/pinout.h src/common/pitarVersion.h.in src/common/screens.h
+    src/common/config.h src/common/config.cpp src/common/fmt.h src/modules/lgpioWrapper/lgpioWrapper.h src/modules/lgpioWrapper/lgpioWrapper.cpp
+    src/common/logging.h src/common/logging.cpp src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
 
     # modules/ssd1681
     src/modules/ssd1681/fonts.h src/modules/ssd1681/fonts.cpp src/modules/ssd1681/ssd1681.h src/modules/ssd1681/ssd1681.cpp
 
     # modules
     src/modules/blink.h src/modules/epd.h src/modules/gpio.h src/modules/power.h
-    
+
     # stubs
     src/stubs/PiPedalModel.hpp src/stubs/PiPedalModel.cpp src/stubs/Lv2Log.hpp
     src/stubs/Pedalboard.hpp src/stubs/Pedalboard.cpp src/stubs/Updater.hpp
@@ -58,7 +58,7 @@ add_executable(pitar_test
 target_include_directories(pitar_test PRIVATE
     ${LGPIO_INCLUDE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src/stubs
-    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_BINARY_DIR}
 )
 target_compile_options(pitar_test PRIVATE -Wall -Wextra -Wmissing-declarations -Wshadow -Werror=switch)
