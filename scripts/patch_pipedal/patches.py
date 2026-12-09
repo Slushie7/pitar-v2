@@ -2,7 +2,7 @@ import re
 import sys
 from pathlib import Path
 
-from .common import ArgumentError, PatchFunction
+from .common import ArgumentError, PatchAbort, PatchFunction
 from .lib import (
     BlockExtractor,
     SourceFile,
@@ -21,10 +21,7 @@ def _patch_alsadriver(is_test: bool) -> None:
     """Adds required header and adds differential audio processing"""
 
     with SourceFile(PIPEDAL_DIR / 'src/AlsaDriver.cpp', is_test, 'cpp') as file:
-        file.prepend_code(
-            'using namespace pipedal;',
-            '#include "audio/pitarAudio.h"\n',
-        )
+        file.add_include('#include "audio/pitarAudio.h"')
 
         with BlockExtractor(file, 'PIPEDAL_NON_INLINE void AudioThread()') as at:
             at.append_code(
@@ -42,13 +39,11 @@ def _patch_pipedalmodel_hpp(is_test: bool) -> None:
 
 
 def _patch_pipedalmodel_cpp(is_test: bool) -> None:
-    """Adds required header, reconfigures RPi's governor, and adds Pitar hook to PiPedalModel::LoadPreset"""
+    """Adds required header, Pitar's hooks (start, close, pedalboard and update status changes), and makes
+    RequestShutdown report whether the request was sent"""
 
     with SourceFile(PIPEDAL_DIR / 'src/PiPedalModel.cpp', is_test, 'cpp') as file:
-        file.prepend_code(
-            'using namespace pipedal;',
-            '#include "pitar.h"\n',
-        )
+        file.add_include('#include "pitar.h"')
 
         # patch PiPedalModel::Load
         with BlockExtractor(file, 'void PiPedalModel::Load()') as load:
@@ -118,7 +113,7 @@ def _patch_proj_cmakelists(test: bool) -> None:
 
     with SourceFile(PIPEDAL_DIR / 'CMakeLists.txt', test, 'cmake') as file:
         # add A76 compiler flag for Raspberry Pi 5 optimizations (arm64 builds only, like Pitar's own
-        # src/CMakeLists.txt)
+        # CMakeLists.txt)
         file.prepend_code(
             'set (DISPLAY_VERSION "',
             """if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
@@ -136,15 +131,18 @@ endif()""",
 
 
 def _patch_src_cmakelists(test: bool) -> None:
-    """Adds Pitar's required libraries and source files to src/CMakeLists.txt"""
+    """Adds Pitar's source files, lgpio, and the systemd-tmpfiles rule for /etc/pitar to src/CMakeLists.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'src/CMakeLists.txt', test, 'cmake') as file:
         # configure common/pitarVersion.h and create PITAR_SOURCES cmake variable
         SET_PPS = re.escape('set (PIPEDAL_SOURCES') + r'\s*$'
         file.prepend_code(
             SET_PPS,
-            """install(
-    FILES pitar.tmpfiles.conf
+            """# systemd-tmpfiles rule that creates Pitar's config directory, /etc/pitar (applied by install.sh and
+# the .deb's postinst)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/pitar.tmpfiles.conf "d /etc/pitar 0755 pitar pitar -\\n")
+install(
+    FILES ${CMAKE_CURRENT_BINARY_DIR}/pitar.tmpfiles.conf
     DESTINATION /usr/lib/tmpfiles.d
     RENAME pitar.conf
 )
@@ -153,16 +151,11 @@ configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)
 
 set (PITAR_SOURCES
     audio/pitarAudio.cpp audio/pitarAudio.h
-    blink/pitarBlink.cpp blink/pitarBlink.h
-    common/pitarModule.h
-    modules/lgpio_wrapper.cpp modules/lgpio_wrapper.h common/pitarIOConfig.h common/pitarLog.cpp common/pitarLog.h
-    common/pitarTimerManager.cpp common/pitarTimerManager.h common/pitarVersion.h.in common/timer.cpp common/timer.h
-    epd/pitarEPD.cpp epd/pitarEPD.h epd/pitarScreens.h
-    epd/ssd1681/ssd1681.cpp epd/ssd1681/ssd1681.h epd/ssd1681/fonts.cpp epd/ssd1681/fonts.h
-    gpio/pitarGPIO.cpp gpio/pitarGPIO.h
-    config/pitarConfig.cpp config/pitarConfig.h
-    power/pitarPower.cpp power/pitarPower.h
-    worker/pitarWorker.cpp worker/pitarWorker.h
+    common/config.cpp common/config.h common/fmt.h common/ioConfig.h common/logging.cpp common/logging.h
+    common/pitarVersion.h.in common/screens.h
+    modules/blink.h modules/epd.h modules/gpio.h modules/power.h
+    modules/lgpioWrapper/lgpioWrapper.cpp modules/lgpioWrapper/lgpioWrapper.h
+    modules/ssd1681/fonts.cpp modules/ssd1681/fonts.h modules/ssd1681/ssd1681.cpp modules/ssd1681/ssd1681.h
     pitar.cpp pitar.h
 )
 """,
@@ -213,17 +206,27 @@ message(STATUS "Using lgpio: ${LGPIO_LIB}")
             re_flags=re.MULTILINE,
         )
 
-        # add Pitar patches to pipedaladmind
+
+_TMPFILES_CREATE = 'systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf'
+
+
+def _patch_postinst(test: bool) -> None:
+    """Makes the .deb's postinst create /etc/pitar from Pitar's systemd-tmpfiles rule"""
+
+    with SourceFile(PIPEDAL_DIR / 'debian/postinst', test, 'shell') as file:
         file.append_code(
-            re.escape('target_link_libraries(pipedaladmind ') + r'[^\n]*$',
-            'target_include_directories(pipedaladmind PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})',
-            find_mode='re',
-            re_flags=re.MULTILINE,
+            '/usr/bin/pipedalconfig --install',
+            f'{_TMPFILES_CREATE} || echo "Warning: failed to create /etc/pitar (Pitar\'s config directory)"',
         )
+
+
+def _patch_install_sh(test: bool) -> None:
+    """Makes install.sh create /etc/pitar from Pitar's systemd-tmpfiles rule"""
+
+    with SourceFile(PIPEDAL_DIR / 'install.sh', test, 'shell') as file:
         file.append_code(
-            'add_executable(pipedaladmind AdminMain.cpp CommandLineParser.hpp',
-            """    common/pitarLog.cpp common/pitarLog.h common/pitarTimerManager.cpp common/pitarTimerManager.h
-    common/timer.cpp common/timer.h blink/pitarBlinkIO.cpp blink/pitarBlinkIO.h""",
+            'sudo /usr/bin/pipedalconfig --install',
+            f'sudo {_TMPFILES_CREATE}',
         )
 
 
@@ -284,8 +287,14 @@ def patch_pipedal(*args) -> None:
         print(f"Failed to extract PiPedal's cmake project version from {PIPEDAL_DIR / 'CMakeLists.txt'} ({e})")
         sys.exit(1)
 
-    PITAR_VERSION = load_version_from_cpp('PITAR_VERSION', PITAR_SRC_DIR / 'common/pitarVersion.h.in')
-    PITAR_TESTED_AGAINST = read_version_from_cpp('PITAR_TESTED_AGAINST', PITAR_SRC_DIR / 'common/pitarVersion.h.in')
+    try:
+        PITAR_VERSION = load_version_from_cpp('PITAR_VERSION', PITAR_SRC_DIR / 'common/pitarVersion.h.in')
+        PITAR_TESTED_AGAINST = read_version_from_cpp(
+            'PITAR_TESTED_AGAINST', PITAR_SRC_DIR / 'common/pitarVersion.h.in'
+        )
+    except (PatchAbort, OSError) as e:
+        print(f"Failed to read Pitar's versions from {PITAR_SRC_DIR / 'common/pitarVersion.h.in'} ({e})")
+        sys.exit(1)
 
     print(f'{PIPEDAL_DIR = }')
     print(f'{PIPEDAL_VERSION = }')
@@ -300,8 +309,13 @@ def patch_pipedal(*args) -> None:
         )
         print('=' * 80)
         print()
-        if not dry_run and input('Continue anyway? [y/N]: ').lower().strip() != 'y':
-            sys.exit(1)
+        if not dry_run:
+            try:
+                answer = input('Continue anyway? [y/N]: ')
+            except EOFError:  # no terminal to ask (stdin closed or redirected)
+                answer = ''
+            if answer.lower().strip() != 'y':
+                sys.exit(1)
 
     optional: list[PatchFunction] = []
     mandatory: list[PatchFunction] = [
@@ -310,6 +324,8 @@ def patch_pipedal(*args) -> None:
         _patch_pipedalmodel_cpp,
         _patch_proj_cmakelists,
         _patch_src_cmakelists,
+        _patch_postinst,
+        _patch_install_sh,
         _patch_curl_cpp,
         _patch_sysexec_cpp,
     ]

@@ -249,6 +249,70 @@ def iter_braces(text: str, pos: int, brace_open: str, brace_close: str, skip_pat
             yield m
 
 
+# Tokens for finding a C++ function's body: comments and literals (skipped), then the punctuation that
+# matters, identifiers, and any other single character.
+_CPP_BODY_SCAN = re.compile(rf'(?:{CPP_SKIP})|(?P<tok>::|[(){{}}\[\];:]|\w+|\S)', re.DOTALL)
+
+
+def find_cpp_body_open(text: str, header_start: int) -> int:
+    """Returns the position of the '{' that opens the body of the C++ definition starting at header_start.
+
+    Skips the braces that aren't the body: any inside parentheses or brackets (default arguments,
+    noexcept(...), y(std::chrono::milliseconds{bar})) and brace-initializers in a constructor's
+    member initializer list (: y{bar}, z{1}). In an initializer list the body's '{' is the one that
+    directly follows a ')' or '}' that ends an initializer.
+
+    Raises CodeNotFound if there's no body: a ';' ends the declaration first (a declaration,
+    "= default;", a call statement), or a ')' or '}' closes something opened before header_start (the
+    header matched a call inside an expression or a block)."""
+
+    paren_depth = 0  # () and []
+    params_closed = False  # seen a ')' back at depth 0 (the end of the parameter list)
+    in_init_list = False
+    init_brace_depth = 0  # inside a brace-initializer in the initializer list
+    prev = ''  # previous significant token
+
+    for m in _CPP_BODY_SCAN.finditer(text, header_start):
+        tok = m.group('tok')
+        if tok is None:
+            if m.group('num') is not None:
+                prev = 'num'
+            elif not m.group(0).startswith('/'):
+                prev = 'literal'  # a string or char literal (comments leave prev alone)
+            continue
+
+        if init_brace_depth:
+            if tok == '{':
+                init_brace_depth += 1
+            elif tok == '}':
+                init_brace_depth -= 1
+        elif tok in '([':
+            paren_depth += 1
+        elif tok in ')]':
+            if paren_depth == 0:
+                # closes something opened before the header: the match is inside an expression (a call)
+                raise CodeNotFound(f'{{ (an unmatched "{tok}" at position {m.start()} comes first)')
+            paren_depth -= 1
+            if paren_depth == 0 and tok == ')':
+                params_closed = True
+        elif paren_depth == 0:
+            if tok == '}':
+                # closes a block that was open before the header: the match is inside it (a call)
+                raise CodeNotFound(f'{{ (an unmatched "}}" at position {m.start()} comes first)')
+            elif tok == ':' and params_closed:
+                in_init_list = True
+            elif tok == ';':
+                raise CodeNotFound(f'{{ (a ";" at position {m.start()} ends the declaration first)')
+            elif tok == '{':
+                if not in_init_list or prev in (')', '}'):
+                    return m.start()
+                init_brace_depth = 1  # a brace-initializer, such as y{bar}
+
+        prev = tok
+
+    raise CodeNotFound('{ (the opening brace of the body)')
+
+
 def extract_function_def(
     source_type: SourceType,
     text: str,
@@ -279,11 +343,24 @@ def extract_function_def(
 
     skip_pat = skip_pattern_for(source_type)
 
-    # the first match that isn't inside a comment or a string/char literal
-    m = find_outside_skipped(re.compile(fn_header), text, start, skip_pat)
+    find_cpp_body = source_type == 'cpp' and braces == '{}' and not fn_header_ends_with_opening_brace
+    header_pat = re.compile(fn_header)
+    body_open: int | None = None
 
-    if m is None:
-        raise CodeNotFound(f'Failed to find function header "{fn_header!r}"')
+    # the first match that isn't inside a comment or a string/char literal (for C++, the first one
+    # with a body: a declaration of the same function is skipped)
+    while True:
+        m = find_outside_skipped(header_pat, text, start, skip_pat)
+        if m is None:
+            with_body = ' with a body' if find_cpp_body else ''
+            raise CodeNotFound(f'Failed to find function header "{fn_header!r}"{with_body}')
+        if not find_cpp_body:
+            break
+        try:
+            body_open = find_cpp_body_open(text, m.start())
+            break
+        except CodeNotFound:
+            start = m.end()
 
     def_start = m.start()
     def_stop: int | None = None
@@ -294,10 +371,14 @@ def extract_function_def(
 
     try:
         if not fn_header_ends_with_opening_brace:
-            # first opening brace was not included in the fn_header - find it
-            first_brace = next(brace_iter)
-            if first_brace.group(0) != BRACE_OPEN:
-                raise PatchAbort(f'Malformed function block for "{fn_header!r}" (incorrect opening brace)')
+            if body_open is not None:
+                # skip braces in parentheses and in a constructor's initializer list
+                brace_iter = iter_braces(text, body_open + 1, BRACE_OPEN, BRACE_CLOSE, skip_pat)
+            else:
+                # first opening brace was not included in the fn_header - find it
+                first_brace = next(brace_iter)
+                if first_brace.group(0) != BRACE_OPEN:
+                    raise PatchAbort(f'Malformed function block for "{fn_header!r}" (incorrect opening brace)')
         depth = 1
         while True:
             next_brace = next(brace_iter)
@@ -323,3 +404,83 @@ def extract_function_def(
     # extract the full function definition and return it with its position in the text
     block = text[def_start:def_stop]
     return block, def_start, def_start + len(block)
+
+
+# A preprocessor directive: '#' as the first thing on a line, through the end of its logical line
+# (backslash-newline continues it, and a block comment that starts on the line is consumed whole, so
+# the match never ends inside a comment).
+_DIRECTIVE = (
+    r'(?P<dir>^(?P<dir_indent>[ \t]*)\#[ \t]*(?P<dir_name>\w*)'
+    r'(?P<dir_rest>(?:/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\\\n|[^\n])*))'
+)
+_INCLUDE_SCAN = re.compile(rf'(?:{CPP_SKIP})|{_DIRECTIVE}|(?P<brace>[{{}}])', re.MULTILINE | re.DOTALL)
+_DIRECTIVE_ARG = re.compile(r'\s*(\w+)')
+# extern "C" (or "C++") right before a '{': a linkage block, not code
+_EXTERN_C_BEFORE = re.compile(r'\bextern\s*"C(?:\+\+)?"\s*\Z')
+
+
+def find_include_insert_pos(text: str) -> tuple[int, str]:
+    """Returns where to insert after the last #include that's always compiled and comes before any
+    code, and that #include's indentation.
+
+    An #include counts only if it's outside every #if/#ifdef/#ifndef section (an include guard that
+    wraps the whole file doesn't count as one, even after a #pragma once), outside every brace
+    (extern "C" { ... }, a namespace), and before the first top-level '{' that isn't an
+    extern "C" block: an #include further down the file would come after code that may need what it
+    declares. Directives inside comments and string literals are ignored. The position is the end of
+    the #include's logical line, so inserting "\n" + code there never lands inside a comment that
+    starts on that line. Raises CodeNotFound if no #include qualifies."""
+
+    cond_stack: list[int] = []  # start of each open #if/#ifdef/#ifndef
+    brace_depth = 0
+    code_started = False
+    directives: list[tuple[str, str, int]] = []  # (name, first argument, start), in order
+    first_cond: int | None = None  # index in directives of the first #if/#ifdef/#ifndef
+    first_cond_closed_at: int | None = None  # index in directives of the #endif that closed it
+    candidates: list[tuple[int, str, tuple[int, ...]]] = []  # (insert pos, indent, cond_stack)
+
+    for m in _INCLUDE_SCAN.finditer(text):
+        if m.group('brace') is not None:
+            if m.group('brace') == '{':
+                if brace_depth == 0 and not _EXTERN_C_BEFORE.search(text, max(0, m.start() - 64), m.start()):
+                    code_started = True
+                brace_depth += 1
+            else:
+                brace_depth = max(0, brace_depth - 1)
+            continue
+        if m.group('dir') is None:
+            continue  # a comment or literal
+
+        name = m.group('dir_name')
+        arg_m = _DIRECTIVE_ARG.match(m.group('dir_rest'))
+        directives.append((name, arg_m.group(1) if arg_m else '', m.start()))
+
+        if name in ('if', 'ifdef', 'ifndef'):
+            if first_cond is None:
+                first_cond = len(directives) - 1
+            cond_stack.append(m.start())
+        elif name == 'endif' and cond_stack:
+            opened_at = cond_stack.pop()
+            if first_cond is not None and opened_at == directives[first_cond][2]:
+                first_cond_closed_at = len(directives) - 1
+        elif name == 'include' and brace_depth == 0 and not code_started:
+            candidates.append((m.end(), m.group('dir_indent'), tuple(cond_stack)))
+
+    # an include guard: the first conditional is #ifndef X, only #pragma directives come before it, the
+    # next directive is #define X, and its #endif is the file's last directive
+    solid: list[tuple[int, ...]] = [()]
+    if first_cond is not None and first_cond + 1 < len(directives):
+        name, arg, start = directives[first_cond]
+        if (
+            name == 'ifndef'
+            and all(d[0] == 'pragma' for d in directives[:first_cond])
+            and directives[first_cond + 1][:2] == ('define', arg)
+            and first_cond_closed_at == len(directives) - 1
+        ):
+            solid.append((start,))
+
+    for pos, indent, stack in reversed(candidates):
+        if stack in solid:
+            return pos, indent
+
+    raise CodeNotFound('#include before any code, outside every #if section and brace')

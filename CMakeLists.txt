@@ -47,11 +47,11 @@ add_executable(pitar_test
     # modules
     src/modules/blink.h src/modules/epd.h src/modules/gpio.h src/modules/power.h
 
+    src/pitar.h src/pitar.cpp
+
     # stubs
     src/stubs/PiPedalModel.hpp src/stubs/PiPedalModel.cpp src/stubs/Lv2Log.hpp
     src/stubs/Pedalboard.hpp src/stubs/Pedalboard.cpp src/stubs/Updater.hpp
-
-    src/pitar.h src/pitar.cpp
 )
 
 # stub/ FIRST so PiPedal stubs resolve to the fakes

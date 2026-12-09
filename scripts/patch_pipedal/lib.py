@@ -16,7 +16,20 @@ from .common import (
     ReMode,
     SourceType,
 )
-from .text_manip import append_code, assert_contains_count, contains, extract_function_def, prepend_code, replace_code
+from .text_manip import (
+    append_code,
+    assert_contains_count,
+    contains,
+    extract_function_def,
+    find_cpp_body_open,
+    find_include_insert_pos,
+    find_outside_skipped,
+    indent_text,
+    iter_braces,
+    prepend_code,
+    replace_code,
+    skip_pattern_for,
+)
 
 _VERSION_FORMAT_RE = r'[0-9]+\.[0-9]+\.[0-9]+'
 
@@ -73,7 +86,9 @@ set_version('PATCH_VER', '1.0.0')  # defaults
 def read_version_from_cpp(version_var_name: str, file: Path) -> str:
     text = file.read_text('utf-8')
 
-    m = re.search(rf'{_get_ver_pat(version_var_name)};', text)
+    # the first assignment outside comments, to exactly this name (not OLD_PITAR_VERSION, say)
+    pat = re.compile(rf'(?<!\w){_get_ver_pat(version_var_name)};')
+    m = find_outside_skipped(pat, text, 0, skip_pattern_for('cpp'))
     if not m:
         raise PatchAbort(f'Failed to extract {version_var_name} from {file}')
 
@@ -288,12 +303,26 @@ class SourceFile:
         if exc_type is None:
             self.save()
 
+    def add_include(self, code: str) -> None:
+        """Inserts code (normally an #include line) on a new line after the file's last #include that comes
+        before any code and is outside every preprocessor conditional section and every brace, matching its
+        indentation (see find_include_insert_pos). Raises CodeNotFound if there's no such #include."""
+
+        self._assert_no_children('add_include')
+
+        if self._source_type != 'cpp':
+            raise ValueError(f'add_include only supports "cpp" source files (got "{self._source_type}")')
+
+        pos, indent = find_include_insert_pos(self._text)
+        code = '\n'.join(indent + line if line else line for line in code.split('\n'))
+        self._text = f'{self._text[:pos]}\n{code}{self._text[pos:]}'
+
     def iter_block_extractors(
         self,
         fn_header: str,
         header_mode: ReMode = 'str',
         braces: str = '{}',
-        implicit_first_brace: bool = False,
+        fn_header_ends_with_opening_brace: bool = False,
         start: int = 0,
         endswith: str = '',
     ) -> Iterator['BlockExtractor']:
@@ -301,7 +330,9 @@ class SourceFile:
 
         while True:
             try:
-                extractor = BlockExtractor(self, fn_header, header_mode, braces, implicit_first_brace, start, endswith)
+                extractor = BlockExtractor(
+                    self, fn_header, header_mode, braces, fn_header_ends_with_opening_brace, start, endswith
+                )
                 yield extractor
                 start = extractor.get_source_next_pos()
             except CodeNotFound:
@@ -340,7 +371,10 @@ class BlockExtractor:
             endswith,
         )
 
-        self._fn_header = fn_header[:-1] if fn_header_ends_with_opening_brace else fn_header
+        # what add_to_start/add_to_end need to find the block's braces again
+        self._header_pat = re.compile(re.escape(fn_header) if header_mode == 'str' else fn_header)
+        self._header_ends_with_brace = fn_header_ends_with_opening_brace
+        self._endswith = endswith
 
         self._chars_added = 0
 
@@ -442,6 +476,56 @@ class BlockExtractor:
         )
         self._chars_added += len(self._block_text) - initial_chars
 
+    def _brace_positions(self) -> tuple[int, int]:
+        """Returns the positions of the block's opening and closing braces within the block text.
+
+        Found again on every call, the way extract_function_def found them, because earlier edits
+        may have moved them. Edits to the header itself (say, replacing its return type) are fine."""
+
+        text = self._block_text
+        is_cpp_block = self._source_type == 'cpp' and self._braces == '{}'
+        m = self._header_pat.match(text)
+
+        if m is not None and self._header_ends_with_brace:
+            open_pos = m.end() - 1
+        elif is_cpp_block:
+            # skips braces in parentheses and in a constructor's initializer list; needs no header
+            open_pos = find_cpp_body_open(text, 0)
+        else:
+            # the first opening brace after the header (or, if the header has been edited, the first
+            # one in the block)
+            skip_pat = skip_pattern_for(self._source_type)
+            brace = next(iter_braces(text, m.end() if m else 0, self._braces[0], self._braces[1], skip_pat), None)
+            if brace is None or brace.group(0) != self._braces[0]:
+                raise PatchAbort(f'Failed to find the opening brace of the block for "{self._header_pat.pattern}"')
+            open_pos = brace.start()
+
+        close_pos = len(text) - len(self._endswith) - 1
+        if close_pos <= open_pos or text[close_pos] != self._braces[1]:
+            raise PatchAbort(f'Failed to find the closing brace of the block for "{self._header_pat.pattern}"')
+
+        return open_pos, close_pos
+
+    def _line_indent(self, pos: int) -> tuple[int, str]:
+        """Returns the start of the block text's line containing pos and that line's indentation. The
+        block's first line starts at the header, so its indentation is in the source, before the block."""
+
+        text = self._block_text
+        line_start = text.rfind('\n', 0, pos) + 1
+        if line_start == 0:
+            source_line_start = self._source_text.rfind('\n', 0, self._block_start) + 1
+            line = self._source_text[source_line_start : self._block_start]
+        else:
+            line = text[line_start:]
+        indent = re.match(r'[ \t]*', line)
+        return line_start, indent.group(0) if indent else ''
+
+    def _replace(self, start: int, stop: int, new_text: str) -> None:
+        """Replaces block_text[start:stop] with new_text (an insert when start == stop)."""
+
+        self._block_text = f'{self._block_text[:start]}{new_text}{self._block_text[stop:]}'
+        self._chars_added += len(new_text) - (stop - start)
+
     def add_to_start(
         self,
         code: str,
@@ -449,17 +533,28 @@ class BlockExtractor:
         spacer: str = '\n',
         auto_indent: bool = True,
     ) -> None:
+        """Inserts code right after the block's opening brace."""
+
         self._assert_no_children('add_to_start')
 
-        self.append_code(
-            rf'\A{re.escape(self._fn_header)}\s*{self._braces[0]}',
-            code,
-            indent=indent,
-            find_mode='re',
-            spacer=spacer,
-            to_line_end=False,
-            auto_indent=auto_indent,
-        )
+        open_pos, close_pos = self._brace_positions()
+        _, brace_indent = self._line_indent(open_pos)
+        code_indent = ' ' * (len(brace_indent) + indent) if auto_indent else ''
+        if auto_indent:
+            code = indent_text(code, len(code_indent), indent_first_line=True)
+
+        line_end = self._block_text.find('\n', open_pos)
+        rest_of_line = self._block_text[open_pos + 1 : line_end if line_end != -1 else None]
+        if rest_of_line.strip():
+            # more of the block follows the brace on its line: move that onto a line of its own, indented
+            # like the body (or, if it's just the closing brace, like the opening brace's line)
+            ws = len(rest_of_line) - len(rest_of_line.lstrip())
+            rest_indent = brace_indent if open_pos + 1 + ws == close_pos else code_indent
+            if not auto_indent:
+                rest_indent = ''
+            self._replace(open_pos + 1, open_pos + 1 + ws, f'{spacer}{code}{spacer}{rest_indent}')
+        else:
+            self._replace(open_pos + 1, open_pos + 1, f'{spacer}{code}')
 
     def add_to_end(
         self,
@@ -468,17 +563,29 @@ class BlockExtractor:
         spacer: str = '\n',
         auto_indent: bool = True,
     ) -> None:
+        """Inserts code right before the block's closing brace. Note that this is the end of the text,
+        not every exit from the function: an earlier return skips it, and code after a final return
+        never runs."""
+
         self._assert_no_children('add_to_end')
 
-        self.prepend_code(
-            rf'{self._braces[1]}\Z',
-            code,
-            indent=indent,
-            find_mode='re',
-            spacer=spacer,
-            to_line_start=False,
-            auto_indent=auto_indent,
-        )
+        open_pos, close_pos = self._brace_positions()
+        line_start, brace_indent = self._line_indent(close_pos)
+
+        if line_start > 0 and not self._block_text[line_start:close_pos].strip():
+            # the brace starts its line: insert whole lines above it, keeping its indentation
+            if auto_indent:
+                code = indent_text(code, len(brace_indent) + indent, indent_first_line=True)
+            self._replace(line_start, line_start, f'{code}{spacer}')
+        else:
+            # something precedes the brace on its line (a one-line block): move the brace to a new line,
+            # indented like the line with the opening brace
+            _, brace_indent = self._line_indent(open_pos)
+            if auto_indent:
+                code = indent_text(code, len(brace_indent) + indent, indent_first_line=True)
+            before = self._block_text[:close_pos]
+            ws_start = len(before.rstrip(' \t'))
+            self._replace(ws_start, close_pos, f'{spacer}{code}{spacer}{brace_indent}')
 
     def commit(self) -> None:
         self._source.set_text(self.get_patched_source())

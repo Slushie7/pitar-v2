@@ -51,6 +51,8 @@ from .text_manip import (
     assert_contains_count,
     contains,
     extract_function_def,
+    find_cpp_body_open,
+    find_include_insert_pos,
     get_indent_for,
     indent_text,
     prepend_code,
@@ -524,6 +526,69 @@ def extract_digit_separator() -> None:
     _true('block is exactly f()', block.endswith('g();\n}'))
 
 
+@_test
+def extract_ctor_initializer_braces() -> None:
+    text = 'Foo::Foo(int bar) : y(std::chrono::milliseconds{bar}) {\n    go();\n}\nint after;\n'
+    block, _, _ = extract_function_def('cpp', text, 'Foo::Foo(')
+    _eq(
+        'brace inside a parenthesized initializer',
+        block,
+        'Foo::Foo(int bar) : y(std::chrono::milliseconds{bar}) {\n    go();\n}',
+    )
+    text = 'Foo::Foo(int bar)\n    : y{bar}, z{std::array<int, 2>{1, 2}}\n{\n    go();\n}\n'
+    block, _, _ = extract_function_def('cpp', text, 'Foo::Foo(')
+    _eq('brace-initializers, one nested', block, text.rstrip('\n'))
+    block, _, _ = extract_function_def('cpp', 'Foo::Foo() : a{1} { go(); }\nint after;\n', 'Foo::Foo(')
+    _eq('brace-initializer right before a one-line body', block, 'Foo::Foo() : a{1} { go(); }')
+    block, _, _ = extract_function_def('cpp', 'Foo::Foo() : Base<int>{3}, b("{") {}\n', 'Foo::Foo(')
+    _eq('template base and a brace in a string', block, 'Foo::Foo() : Base<int>{3}, b("{") {}')
+
+
+@_test
+def extract_braces_in_parameters_and_qualifiers() -> None:
+    text = 'void f(Opts o = Opts{}, int x = {})\n{\n    go();\n}\n'
+    block, _, _ = extract_function_def('cpp', text, 'void f(')
+    _eq('braces in default arguments', block, text.rstrip('\n'))
+    text = 'auto f() noexcept(noexcept(T{})) -> std::vector<int>\n{\n    return {};\n}\n'
+    block, _, _ = extract_function_def('cpp', text, 'auto f(')
+    _eq('noexcept(...) with a brace, trailing return type', block, text.rstrip('\n'))
+    text = "void c(char x = '{', int y = [] { return 1; }())\n{\n    go();\n}\n"
+    block, _, _ = extract_function_def('cpp', text, 'void c(')
+    _eq('char literal and lambda in default arguments', block, text.rstrip('\n'))
+    text = 'class Foo : public Base\n{\n    int x;\n};\n'
+    block, _, _ = extract_function_def('cpp', text, 'class Foo', endswith=';')
+    _eq("a base-class colon isn't an initializer list", block, text.rstrip('\n'))
+
+
+@_test
+def extract_skips_matches_without_a_body() -> None:
+    text = 'void g(int);\nvoid g(int x)\n{\n    go();\n}\n'
+    block, start, _ = extract_function_def('cpp', text, 'void g(')
+    _eq('declaration skipped, definition found', block, 'void g(int x)\n{\n    go();\n}')
+    _eq('start position is the definition', start, text.index('void g(int x)'))
+    text = (
+        'int main()\n{\n    if (Foo::bar(1)) { x(); }\n    Foo::bar(2);\n}\nint Foo::bar(int n)\n{\n    return n;\n}\n'
+    )
+    block, _, _ = extract_function_def('cpp', text, 'Foo::bar(')
+    _eq('calls in a condition and a statement skipped', block, 'Foo::bar(int n)\n{\n    return n;\n}')
+    _raises(
+        'only "= default;"', CodeNotFound, lambda: extract_function_def('cpp', 'Foo::Foo() = default;\n', 'Foo::Foo(')
+    )
+    e = _raises('only a declaration', CodeNotFound, lambda: extract_function_def('cpp', 'void g(int);\n', 'void g('))
+    _true('message says a body was wanted', 'with a body' in str(e))
+
+
+@_test
+def find_cpp_body_open_positions() -> None:
+    text = 'Foo::Foo() : a{1}, b(2) {}'
+    _eq('body brace after the initializers', find_cpp_body_open(text, 0), text.rindex('{'))
+    _raises('";" first', CodeNotFound, lambda: find_cpp_body_open('void f();', 0))
+    _raises('unmatched ")" first', CodeNotFound, lambda: find_cpp_body_open('f(g(1)) { }', 2))
+    _raises('unmatched "}" first', CodeNotFound, lambda: find_cpp_body_open('g(1) } void h() {}', 0))
+    _raises('no brace at all', CodeNotFound, lambda: find_cpp_body_open('void f()', 0))
+    _eq('comments are ignored', find_cpp_body_open('void f() /* { */ // {\n{}', 0), 22)
+
+
 # ================================================================================================
 # SourceFile
 # ================================================================================================
@@ -539,7 +604,7 @@ def sourcefile_marker_after_leading_comments() -> None:
             '/* licence\n * text */\n// more\n\n// PITAR_VERSION = "1.2.3"\n#include <x>\n',
         )
     with TestCPPSourceFile('#include <x>\n') as f:
-        _eq('no leading comment: marker first', f.get_text(), '\n// PITAR_VERSION = "1.2.3"\n#include <x>\n')
+        _eq('no leading comment: marker first', f.get_text(), '// PITAR_VERSION = "1.2.3"\n#include <x>\n')
 
 
 @_test
@@ -548,7 +613,7 @@ def sourcefile_cmake_marker() -> None:
     with TestCMakeSourceFile() as f:
         _true(
             'CMake marker on the first line',
-            f.get_text().startswith('# PITAR_VERSION = "1.2.3"\n\ncmake_minimum_required'),
+            f.get_text().startswith('# PITAR_VERSION = "1.2.3"\ncmake_minimum_required'),
         )
 
 
@@ -648,6 +713,136 @@ def sourcefile_bad_source_type() -> None:
 class TestSourceTypeBogus(_TestSourceFile):
     SOURCE_TYPE: ClassVar[SourceType] = 'python'  # type: ignore[assignment]
     TEST_TEXT: ClassVar[str] = 'x = 1\n'
+
+
+# ================================================================================================
+# SourceFile.add_include
+# ================================================================================================
+
+
+def _include_after(text: str) -> str:
+    """text with "#include <new>" inserted where add_include would put it"""
+    pos, indent = find_include_insert_pos(text)
+    return f'{text[:pos]}\n{indent}#include <new>{text[pos:]}'
+
+
+@_test
+def include_after_last_include() -> None:
+    _eq(
+        'after the last #include of the block',
+        _include_after('// licence\n#include <a>\n#include "b.h"\n\nint x;\n'),
+        '// licence\n#include <a>\n#include "b.h"\n#include <new>\n\nint x;\n',
+    )
+    _eq('no trailing newline', _include_after('#include <a>'), '#include <a>\n#include <new>')
+    _eq(
+        '#pragma once first',
+        _include_after('#pragma once\n#include <a>\n'),
+        '#pragma once\n#include <a>\n#include <new>\n',
+    )
+
+
+@_test
+def include_skips_conditional_sections() -> None:
+    _eq(
+        'before an #ifdef/#else section',
+        _include_after('#include <a>\n#ifdef X\n#include <x>\n#else\n#include <y>\n#endif\nint z;\n'),
+        '#include <a>\n#include <new>\n#ifdef X\n#include <x>\n#else\n#include <y>\n#endif\nint z;\n',
+    )
+    _eq(
+        '#if 0 with a nested #if',
+        _include_after('#include <a>\n#if 0\n#include <dead>\n#if Y\n#endif\n#endif\n#include <b>\n'),
+        '#include <a>\n#if 0\n#include <dead>\n#if Y\n#endif\n#endif\n#include <b>\n#include <new>\n',
+    )
+    _eq(
+        'a #if continued onto a second line',
+        _include_after('#include <a>\n#if defined(A) && \\\n    defined(B)\n#include <ab>\n#endif\n'),
+        '#include <a>\n#include <new>\n#if defined(A) && \\\n    defined(B)\n#include <ab>\n#endif\n',
+    )
+    _raises(
+        'nothing outside a conditional',
+        CodeNotFound,
+        lambda: find_include_insert_pos('#ifdef X\n#include <x>\n#endif\n'),
+    )
+
+
+@_test
+def include_guards() -> None:
+    guarded = '#ifndef FOO_H\n#define FOO_H\n#include <a>\n#if DEBUG\n#include <d>\n#endif\n#include <b>\nint x;\n#endif // FOO_H\n'
+    _eq(
+        'an include guard is not a conditional section',
+        _include_after(guarded),
+        guarded.replace('#include <b>\n', '#include <b>\n#include <new>\n'),
+    )
+    _eq(
+        'nor after a #pragma once',
+        _include_after('#pragma once\n' + guarded),
+        '#pragma once\n' + guarded.replace('#include <b>\n', '#include <b>\n#include <new>\n'),
+    )
+    not_guard = '#ifndef X\n#define X 1\n#include <only_inside>\n#endif\n#include <outside>\n'
+    _eq(
+        "an #ifndef that doesn't wrap the file is a conditional",
+        _include_after(not_guard),
+        not_guard + '#include <new>\n',
+    )
+
+
+@_test
+def include_ignores_comments_literals_and_braces() -> None:
+    _eq(
+        'block comment starting on the #include line',
+        _include_after('#include <a> /* note\n   more */\nint x;\n'),
+        '#include <a> /* note\n   more */\n#include <new>\nint x;\n',
+    )
+    text = (
+        '#include <real>\n/*\n#include <fake1>\n*/\n// #include <fake2>\nconst char* s = R"(\n#include <fake3>\n)";\n'
+    )
+    _eq(
+        'commented-out and raw-string #includes',
+        _include_after(text),
+        text.replace('<real>\n', '<real>\n#include <new>\n', 1),
+    )
+    text = '#include <real>\nextern "C" {\n#include <c_hdr.h>\n}\n#include <after_c>\n'
+    _eq('inside extern "C" is skipped, after it still counts', _include_after(text), text + '#include <new>\n')
+    _eq(
+        '#define with a brace',
+        _include_after('#define BEGIN {\n#include <a>\n'),
+        '#define BEGIN {\n#include <a>\n#include <new>\n',
+    )
+
+
+@_test
+def include_before_code() -> None:
+    text = '#include <a>\n#include <b>\n\nvoid f()\n{\n    use_new();\n}\n\n#include <late>\n'
+    _eq(
+        'an #include after code is ignored',
+        _include_after(text),
+        text.replace('#include <b>\n', '#include <b>\n#include <new>\n', 1),
+    )
+    _eq(
+        'indentation of the #include is kept',
+        _include_after('  #include <ind>\n'),
+        '  #include <ind>\n  #include <new>\n',
+    )
+    _raises(
+        'code before every #include', CodeNotFound, lambda: find_include_insert_pos('namespace n {\n}\n#include <a>\n')
+    )
+
+
+@_test
+def sourcefile_add_include() -> None:
+    _use_test_version()
+    with TestCPPSourceFile('#include <a>\n\nint x;\n') as f:
+        f.add_include('#include "one.h"\n#include "two.h"')
+        _eq(
+            'multi-line code, after the marker and #include',
+            f.get_text(),
+            '// PITAR_VERSION = "1.2.3"\n#include <a>\n#include "one.h"\n#include "two.h"\n\nint x;\n',
+        )
+    with TestCPPSourceFile('#include <a>\nvoid f()\n{\n}\n') as f:
+        with BlockExtractor(f, 'void f()'):
+            _raises('refused while a block is open', RuntimeError, lambda: f.add_include('#include "x.h"'))
+    with TestCMakeSourceFile() as f:
+        _raises('C++ files only', ValueError, lambda: f.add_include('#include "x.h"'))
 
 
 # ================================================================================================
@@ -880,6 +1075,191 @@ def block_nested_dry_run_and_marker() -> None:
 
 
 # ================================================================================================
+# BlockExtractor.add_to_start / add_to_end
+# ================================================================================================
+
+
+def _added(text: str, header: str, start: str | None = '// S', end: str | None = '// E', **kwargs) -> str:
+    """text after add_to_start(start) and add_to_end(end) on the block with the given header"""
+    _use_test_version()
+    with TestCPPSourceFile(text) as f:
+        with BlockExtractor(f, header, **kwargs) as b:
+            if start is not None:
+                b.add_to_start(start)
+            if end is not None:
+                b.add_to_end(end)
+        return f.get_text().removeprefix('// PITAR_VERSION = "1.2.3"\n')
+
+
+@_test
+def block_add_nested_namespaces() -> None:
+    text = (
+        'namespace pitar\n{\n    namespace epd\n    {\n        static void worker_fn()\n        {\n'
+        '            int x = 1;\n        }\n    }\n}\n'
+    )
+    _eq(
+        'indented like the block, closing brace keeps its indentation',
+        _added(text, 'static void worker_fn()'),
+        text.replace(
+            '            int x = 1;\n        }',
+            '            // S\n            int x = 1;\n            // E\n        }',
+        ),
+    )
+
+
+@_test
+def block_add_header_shapes() -> None:
+    _eq(
+        'const noexcept between the header and the brace',
+        _added('void Foo::bar() const noexcept {\n    go();\n}\n', 'void Foo::bar()'),
+        'void Foo::bar() const noexcept {\n    // S\n    go();\n    // E\n}\n',
+    )
+    _eq(
+        'constructor with brace-initializers',
+        _added('Foo::Foo(int bar)\n    : y{bar}, z(std::chrono::milliseconds{bar})\n{\n    go();\n}\n', 'Foo::Foo('),
+        'Foo::Foo(int bar)\n    : y{bar}, z(std::chrono::milliseconds{bar})\n{\n    // S\n    go();\n    // E\n}\n',
+    )
+    _eq(
+        "header_mode='re'",
+        _added('int add(int a, int b)\n{\n    return a + b;\n}\n', r'int add\(int \w+, int \w+\)', header_mode='re'),
+        'int add(int a, int b)\n{\n    // S\n    return a + b;\n    // E\n}\n',
+    )
+    _eq(
+        "endswith=';'",
+        _added('struct S\n{\n    int x;\n};\n', 'struct S', endswith=';'),
+        'struct S\n{\n    // S\n    int x;\n    // E\n};\n',
+    )
+    _eq(
+        'a brace in a comment before the body',
+        _added('void g() // {\n{\n    a();\n}\n', 'void g()'),
+        'void g() // {\n{\n    // S\n    a();\n    // E\n}\n',
+    )
+
+
+@_test
+def block_add_indented_header_line_brace() -> None:
+    text = 'class C\n{\n    void f() {\n        go();\n    }\n};\n'
+    _eq(
+        "an indented block's first line takes its indentation from the source",
+        _added(text, 'void f()'),
+        'class C\n{\n    void f() {\n        // S\n        go();\n        // E\n    }\n};\n',
+    )
+
+
+@_test
+def block_add_one_line_bodies() -> None:
+    _eq(
+        'one-line body split onto its own lines',
+        _added('int f() { return 1; }\n', 'int f()'),
+        'int f() {\n    // S\n    return 1;\n    // E\n}\n',
+    )
+    _eq('empty body', _added('void f() {}\n', 'void f()'), 'void f() {\n    // S\n    // E\n}\n')
+    _eq(
+        'only add_to_end on a one-line body',
+        _added('    int f() { return 1; }\n', 'int f()', start=None),
+        '    int f() { return 1;\n        // E\n    }\n',
+    )
+
+
+@_test
+def block_add_after_header_edit() -> None:
+    _use_test_version()
+    with TestCPPSourceFile('void PiPedalModel::RequestShutdown(bool restart)\n{\n    go();\n}\n') as f:
+        with BlockExtractor(f, 'void PiPedalModel::RequestShutdown(bool restart)') as b:
+            b.replace_code('void PiPedalModel::', 'bool PiPedalModel::')
+            b.add_to_end('return true;')
+            b.add_to_start('// S')
+        _eq(
+            'braces still found after the return type was replaced',
+            f.get_text(),
+            '// PITAR_VERSION = "1.2.3"\nbool PiPedalModel::RequestShutdown(bool restart)\n{\n    // S\n    go();\n'
+            '    return true;\n}\n',
+        )
+
+
+@_test
+def block_add_options() -> None:
+    text = 'void f()\n{\n    go();\n}\n'
+    _eq(
+        'multi-line code; blank lines stay empty',
+        _added(text, 'void f()', start='a();\n\nb();', end=None),
+        'void f()\n{\n    a();\n\n    b();\n    go();\n}\n',
+    )
+    _use_test_version()
+    with TestCPPSourceFile(text) as f:
+        with BlockExtractor(f, 'void f()') as b:
+            b.add_to_start('a();')
+            b.add_to_start('b();')
+            b.add_to_end('y();', indent=8)
+            b.add_to_end('z();', auto_indent=False)
+        _eq(
+            'stacking order, indent and auto_indent=False',
+            f.get_text().removeprefix('// PITAR_VERSION = "1.2.3"\n'),
+            'void f()\n{\n    b();\n    a();\n    go();\n        y();\nz();\n}\n',
+        )
+
+
+@_test
+def block_add_keeps_next_pos() -> None:
+    _use_test_version()
+    with TestCPPSourceFile('void Stop()\n{\n    one();\n}\nvoid Stop()\n{\n    two();\n}\n') as f:
+        seen = []
+        for extractor in f.iter_block_extractors('void Stop()'):
+            with extractor as b:
+                b.add_to_start('// added at the start')
+                b.add_to_end('// added at the end')
+                seen.append(b.get_text())
+        _eq('each block visited once', len(seen), 2)
+        _eq('both patched', f.get_text().count('// added at the start'), 2)
+        _true('second block is two()', 'two();' in seen[1])
+
+
+@_test
+def block_add_nested_extractor() -> None:
+    _use_test_version()
+    with TestCPPSourceFile(NEST_SRC) as f:
+        with BlockExtractor(f, 'void outer()') as o:
+            with BlockExtractor(o, 'void inner()') as i:
+                i.add_to_start('// in inner')
+            o.add_to_end('// end of outer')
+        text = f.get_text()
+        _true('inner edit reached the file', '    {\n        // in inner\n        int b = 2;' in text)
+        _true('outer edit after inner', '    int c = 3;\n    // end of outer\n}\nvoid other()' in text)
+
+
+@_test
+def block_add_cmake_parentheses() -> None:
+    _use_test_version()
+    with TestCMakeSourceFile('project(pitar\n    VERSION 1.0\n)\n') as f:
+        with BlockExtractor(f, 'project(', braces='()', fn_header_ends_with_opening_brace=True) as b:
+            b.add_to_start('DESCRIPTION "x"')
+            b.add_to_end('LANGUAGES CXX')
+        _eq(
+            'text after the "(" moves onto its own line',
+            f.get_text(),
+            '# PITAR_VERSION = "1.2.3"\nproject(\n    DESCRIPTION "x"\n    pitar\n    VERSION 1.0\n    LANGUAGES CXX\n)\n',
+        )
+    with TestCMakeSourceFile('project(pitar VERSION 1.0)\n') as f:
+        with BlockExtractor(f, 'project(', braces='()', fn_header_ends_with_opening_brace=True) as b:
+            b.add_to_end('LANGUAGES CXX')
+        _eq(
+            '")" mid-line',
+            f.get_text(),
+            '# PITAR_VERSION = "1.2.3"\nproject(pitar VERSION 1.0\n    LANGUAGES CXX\n)\n',
+        )
+
+
+@_test
+def block_add_open_child_guard() -> None:
+    _use_test_version()
+    with TestCPPSourceFile(NEST_SRC) as f:
+        with BlockExtractor(f, 'void outer()') as o:
+            with BlockExtractor(o, 'void inner()'):
+                _raises('add_to_start on an outer block with an open child', RuntimeError, lambda: o.add_to_start('x'))
+                _raises('add_to_end on an outer block with an open child', RuntimeError, lambda: o.add_to_end('x'))
+
+
+# ================================================================================================
 # Versions
 # ================================================================================================
 
@@ -928,6 +1308,45 @@ def cmake_project_version_of_patched_file() -> None:
         _eq('version', v, '2.0.111')
 
 
+@_test
+def version_reading_skips_comments_and_other_names() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        h = Path(d) / 'v.h.in'
+        h.write_text(
+            '// inline const std::string PITAR_VERSION = "0.9.3";\n'
+            '/*\ninline const std::string PITAR_VERSION = "0.9.4";\n*/\n'
+            'inline const std::string OLD_PITAR_VERSION = "0.9.5";\n'
+            'inline const std::string PITAR_VERSION = "2.0.0";\n'
+        )
+        _eq(
+            'the assignment outside comments, to exactly that name', read_version_from_cpp('PITAR_VERSION', h), '2.0.0'
+        )
+
+
+@_test
+def patch_pipedal_reports_unreadable_versions() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        pitar_src, pipedal = Path(d) / 'src', Path(d) / 'pipedal'
+        (pitar_src / 'common').mkdir(parents=True)
+        pipedal.mkdir()
+        (pipedal / 'CMakeLists.txt').write_text('project(pipedal VERSION 2.0.111)\n')
+        (pitar_src / 'common/pitarVersion.h.in').write_text('#define PITAR_VERSION "@PROJECT_VERSION@"\n')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            e = _raises('exits', SystemExit, lambda: patches.patch_pipedal(str(pitar_src), str(pipedal), '-dry'))
+        _eq('exit status', e.code, 1)  # type: ignore[attr-defined]
+        _true(f'clear message, not a traceback\n{out.getvalue()}', "Failed to read Pitar's versions" in out.getvalue())
+        (pitar_src / 'common/pitarVersion.h.in').unlink()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _raises(
+                'exits when the header is missing',
+                SystemExit,
+                lambda: patches.patch_pipedal(str(pitar_src), str(pipedal), '-dry'),
+            )
+        _true('same message for a missing header', "Failed to read Pitar's versions" in out.getvalue())
+
+
 # ================================================================================================
 # try_patches
 # ================================================================================================
@@ -960,77 +1379,50 @@ def try_patches_results() -> None:
 
 PIPEDAL_FILES = [
     'CMakeLists.txt',
+    'install.sh',
+    'debian/postinst',
     'src/CMakeLists.txt',
     'src/AlsaDriver.cpp',
-    'src/UnixSocket.hpp',
-    'src/UnixSocket.cpp',
-    'src/AdminClient.hpp',
-    'src/AdminClient.cpp',
-    'src/AdminMain.cpp',
     'src/PiPedalModel.hpp',
     'src/PiPedalModel.cpp',
     'src/Curl.cpp',
-    'PiPedalCommon/src/AlsaSequencer.cpp',
     'PiPedalCommon/src/SysExec.cpp',
 ]
 
 # text that must appear exactly this many times in a file after patching
 EXPECT_AFTER_PATCH = {
     'src/PiPedalModel.cpp': [
+        ('#include "pitar.h"', 1),
         ('pitar::start(*this, mutex);', 1),
         ('pitar::close();', 2),
-        ('pitar::on_pedalboard_changed(true);', 1),
-        ('pitar::on_pedalboard_changed(false);', 1),
-        ('pitar::main_worker::on_input_volume_write();', 1),
-        ('pitar::main_worker::on_control_write(', 1),
+        ('pitar::on_pedalboard_changed();', 2),
         ('pitar::on_update_status_changed(updateStatus);', 1),
         ('bool PiPedalModel::RequestShutdown(bool restart)', 1),
         ('return GetAdminClient().RequestShutdown(restart);', 1),
     ],
-    'src/AdminMain.cpp': [
-        ('result = pitar::blink_io::power_led_blink_io(args);', 1),
-        # once in the catch around serviceThread->join(), once after it
-        ('pitar::blink_io::power_led_blink_io("None");', 2),
+    'src/PiPedalModel.hpp': [('bool RequestShutdown(bool restart);', 1)],
+    'src/AlsaDriver.cpp': [
+        ('#include "audio/pitarAudio.h"', 1),
+        ('pitar::audio::apply_differential_audio(this->deviceCaptureBuffers, framesRead);', 1),
     ],
-    'src/AlsaDriver.cpp': [('pitar::audio::apply_differential_audio(this->deviceCaptureBuffers, framesRead);', 1)],
     'src/Curl.cpp': [('_exit(EXIT_FAILURE);', 3)],
     'PiPedalCommon/src/SysExec.cpp': [('_exit(-1);', 1)],
-    'src/UnixSocket.hpp': [
-        ('int GetHandle() const;', 1),
-        ('bool IsPeerAlive() const;', 1),
+    'src/CMakeLists.txt': [
+        ('${PITAR_SOURCES}', 1),
+        ('${LGPIO_LIB}', 2),
+        ('configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)', 1),
+        ('${CMAKE_CURRENT_BINARY_DIR}/pitar.tmpfiles.conf', 2),
+        ('DESTINATION /usr/lib/tmpfiles.d', 1),
+        ('    audio/pitarAudio.cpp audio/pitarAudio.h', 2),  # PITAR_SOURCES and pipedal_latency_test
+        ('pipedaladmind PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}', 0),  # v1's admin daemon patch is gone
     ],
-    'src/UnixSocket.cpp': [
-        ('SO_SNDTIMEO', 1),
-        ('SO_RCVTIMEO', 1),
-        ('int UnixSocket::GetHandle() const', 1),
-        ('bool UnixSocket::IsPeerAlive() const', 1),
-        ('data->socket = -1;', 1),
-    ],
-    'src/AdminClient.hpp': [
-        ('bool power_led_control(std::string_view speed_name);', 1),
-        ('bool WriteMessage(const char*message, std::chrono::milliseconds reply_timeout);', 1),
-    ],
-    'src/AdminClient.cpp': [
-        ('socket.Connect(ADMIN_SOCKET_NAME, "pipedal_d", ADMIN_SEND_TIMEOUT);', 1),
-        ('ADMIN_REPLY_TIMEOUT = std::chrono::seconds(20);', 1),
-        ('admin_wait_for_reply(socket, reply_timeout, &why)', 1),
-        ('ADMIN_LED_REPLY_TIMEOUT = std::chrono::seconds(2);', 1),
-        ('return WriteMessage(cmd.str().c_str(), ADMIN_LED_REPLY_TIMEOUT);', 1),
-        ('return WriteMessage(message, ADMIN_REPLY_TIMEOUT);', 1),
-        ('return admin_request_failed(socket, ', 4),
-        (
-            'admin_set_send_timeout(socket, std::min<std::chrono::milliseconds>(ADMIN_SEND_TIMEOUT, reply_timeout), &why)',
-            1,
-        ),
-        ('#include <sys/time.h>', 1),
-        ('bool AdminClient::power_led_control(', 1),
-    ],
-    'src/CMakeLists.txt': [('${PITAR_SOURCES}', 1), ('${LGPIO_LIB}', 2), ('blink/pitarBlinkIO.cpp', 1)],
     'CMakeLists.txt': [
         ('-Release.Pitar")', 1),
         ('if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")', 1),
         ('add_compile_options(-mcpu=cortex-a76)', 1),
     ],
+    'debian/postinst': [('systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf', 1)],
+    'install.sh': [('sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf', 1)],
 }
 
 MANDATORY = [
@@ -1039,6 +1431,8 @@ MANDATORY = [
     patches._patch_pipedalmodel_cpp,
     patches._patch_proj_cmakelists,
     patches._patch_src_cmakelists,
+    patches._patch_postinst,
+    patches._patch_install_sh,
     patches._patch_curl_cpp,
     patches._patch_sysexec_cpp,
 ]
@@ -1135,7 +1529,8 @@ def tree_version_warning() -> None:
         dest = Path(d)
         _copy_pipedal(dest)
         c = dest / 'CMakeLists.txt'
-        c.write_text(re.sub(r'(project\([^)]*?VERSION )\d+\.\d+\.\d+', r'\g<1>9.9.9', c.read_text(), count=1))
+        text = re.sub(r'(project\([^)]*?VERSION )\d+\.\d+\.\d+', r'\g<1>9.9.9', c.read_text(), count=1)
+        c.write_text(text)
         out = _patch_pipedal_output(dest)
         _true('an untested PiPedal version is warned about', 'WARNING' in out and '9.9.9' in out)
 
@@ -1158,19 +1553,6 @@ def tree_refusal_message() -> None:
 
 @_test
 @_tree_test
-def tree_refuses_adminmain_without_join() -> None:
-    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
-    with tempfile.TemporaryDirectory() as d:
-        dest = Path(d)
-        _copy_pipedal(dest)
-        f = dest / 'src/AdminMain.cpp'
-        f.write_text(f.read_text().replace('serviceThread->join();', 'serviceThread->detach();'))
-        ok, out = _run_patches(dest, True)
-        _true('missing join refused', not ok and '_patch_adminmain_cpp: FAILED' in out)
-
-
-@_test
-@_tree_test
 def tree_refusal_message_react_config() -> None:
     with tempfile.TemporaryDirectory() as d:
         dest = Path(d)
@@ -1179,6 +1561,65 @@ def tree_refusal_message_react_config() -> None:
         f.write_text(f.read_text().replace('(this->*copyInputFn)(framesRead);', '(this->*copyInputFn)(n);'))
         out = _patch_pipedal_output(dest)
         _true('restore steps include ./react-config', './react-config' in out)
+
+
+def _patched_copy(dest: Path) -> dict[str, str]:
+    """Patches a copy of the PiPedal files in dest and returns their texts."""
+    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
+    _copy_pipedal(dest)
+    ok, out = _run_patches(dest, False)
+    _true(f'patch succeeds\n{out}', ok)
+    return {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
+
+
+@_test
+@_tree_test
+def tree_shell_scripts_keep_their_shebang() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        texts = _patched_copy(Path(d))
+        for rel in ('install.sh', 'debian/postinst'):
+            first = texts[rel].split('\n', 1)[0]
+            _true(f'{rel} still starts with its #! line (got {first!r})', first.startswith('#!'))
+            _true(f'{rel} has the marker', lib.PATCH_SHELL_COMMENT in texts[rel])
+
+
+@_test
+@_tree_test
+def tree_cpu_flag_after_project() -> None:
+    # -mcpu must come after project(): before it, CMAKE_SYSTEM_PROCESSOR isn't set yet
+    with tempfile.TemporaryDirectory() as d:
+        text = _patched_copy(Path(d))['CMakeLists.txt']
+        project, _, _ = extract_function_def(
+            'cmake', text, 'project(', braces='()', fn_header_ends_with_opening_brace=True
+        )
+        _true('the -mcpu block comes after project(...)', text.index(project) + len(project) < text.index('-mcpu'))
+
+
+@_test
+@_tree_test
+def tree_includes_before_their_first_use() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        texts = _patched_copy(Path(d))
+        for rel, include in (
+            ('src/PiPedalModel.cpp', '#include "pitar.h"'),
+            ('src/AlsaDriver.cpp', '#include "audio/pitarAudio.h"'),
+        ):
+            text = texts[rel]
+            _true(f'{rel}: {include} before the first pitar::', text.index(include) < text.index('pitar::'))
+
+
+@_test
+@_tree_test
+def tree_pitar_sources_exist() -> None:
+    # every file in PITAR_SOURCES must be in Pitar's src dir, or PiPedal's CMake configure fails
+    with tempfile.TemporaryDirectory() as d:
+        text = _patched_copy(Path(d))['src/CMakeLists.txt']
+        m = re.search(r'^set \(PITAR_SOURCES\s(.*?)\)', text, re.MULTILINE | re.DOTALL)
+        _true('PITAR_SOURCES is set', m is not None)
+        listed = m.group(1).split() if m else []
+        missing = [f for f in listed if not (_TREE['pitar'] / f).is_file()]
+        _true(f'PITAR_SOURCES lists {len(listed)} files', len(listed) > 0)
+        _eq("files in PITAR_SOURCES that aren't in Pitar's src dir", missing, [])
 
 
 # ================================================================================================
