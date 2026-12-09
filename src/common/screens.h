@@ -3,13 +3,12 @@
 #include <chrono>
 #include <cmath>
 #include <format>
-#include <optional>
 #include <string>
 #include <typeinfo>
 
-#include "pitarVersion.h"
-#include "epd/ssd1681/ssd1681.h"
-#include "hardware.h"
+#include "modules/power.h"
+#include "modules/ssd1681/ssd1681.h"
+#include "src/common/pitarVersion.h"
 
 namespace pitar
 {
@@ -91,9 +90,8 @@ namespace pitar
                 power::BatteryState battery_state;
 
                 explicit WithBatteryState(std::string text_, bool allow_partial_refresh_,
-                                          std::optional<power::BatteryState> battery_state_)
-                    : Screen(text_, allow_partial_refresh_),
-                      battery_state(battery_state_.value_or(power::get_cached_battery_state()))
+                                          power::BatteryState battery_state_)
+                    : Screen(text_, allow_partial_refresh_), battery_state(battery_state_)
                 {
                 }
 
@@ -262,7 +260,7 @@ namespace pitar
             struct WithHeader : public WithBatteryState
             {
                 explicit WithHeader(std::string text_, bool allow_partial_refresh_,
-                                    std::optional<power::BatteryState> battery_state_)
+                                    power::BatteryState battery_state_)
                     : WithBatteryState(text_, allow_partial_refresh_, battery_state_)
                 {
                 }
@@ -310,8 +308,7 @@ namespace pitar
                 std::string footer;
 
                 explicit WithChargeAlert(std::string header_, std::string message,
-                                         std::string footer_,
-                                         std::optional<power::BatteryState> battery_state_)
+                                         std::string footer_, power::BatteryState battery_state_)
                     : WithBatteryState(message, false, battery_state_), header(header_),
                       footer(footer_)
                 {
@@ -459,9 +456,7 @@ namespace pitar
 
             struct TextScreenBase : public WithHeader
             {
-                explicit TextScreenBase(
-                    std::string text_,
-                    std::optional<power::BatteryState> battery_state_ = std::nullopt)
+                explicit TextScreenBase(std::string text_, power::BatteryState battery_state_)
                     : detail::WithHeader(text_, false, battery_state_)
                 {
                 }
@@ -501,9 +496,7 @@ namespace pitar
 
         struct TelemetryScreen final : public detail::TextScreenBase
         {
-            explicit TelemetryScreen(
-                std::string preset_name,
-                std::optional<power::BatteryState> battery_state_ = std::nullopt)
+            explicit TelemetryScreen(std::string preset_name, power::BatteryState battery_state_)
                 : detail::TextScreenBase(preset_name, battery_state_)
             {
             }
@@ -576,7 +569,7 @@ namespace pitar
 
             explicit AnalogScreen(std::string param, double value_, double value_min_,
                                   double value_max_, bool allow_partial_refresh_,
-                                  std::optional<power::BatteryState> battery_state_ = std::nullopt)
+                                  power::BatteryState battery_state_)
                 : detail::WithHeader(param, allow_partial_refresh_, battery_state_),
                   value(std::round(value_ * 10.0) / 10.0), // round value to one decimal place
                   value_min(value_min_), value_max(value_max_)
@@ -734,9 +727,7 @@ namespace pitar
         {
             int seconds_remaining;
 
-            explicit ShutdownPending(
-                int seconds_remaining_,
-                std::optional<power::BatteryState> battery_state_ = std::nullopt)
+            explicit ShutdownPending(int seconds_remaining_, power::BatteryState battery_state_)
                 : detail::WithChargeAlert(
                       "LOW BATTERY",
                       seconds_remaining_ > 0 ? std::format("Shutdown in {}s", seconds_remaining_)
@@ -768,8 +759,7 @@ namespace pitar
 
         struct PleaseRecharge final : public detail::WithChargeAlert
         {
-            explicit PleaseRecharge(
-                std::optional<power::BatteryState> battery_state_ = std::nullopt)
+            explicit PleaseRecharge(power::BatteryState battery_state_)
                 : detail::WithChargeAlert("", "Please Recharge", "", battery_state_)
             {
             }
@@ -782,8 +772,7 @@ namespace pitar
 
         struct TextScreen final : public detail::TextScreenBase
         {
-            explicit TextScreen(std::string text_,
-                                std::optional<power::BatteryState> battery_state_ = std::nullopt)
+            explicit TextScreen(std::string text_, power::BatteryState battery_state_)
                 : detail::TextScreenBase(text_, battery_state_)
             {
             }

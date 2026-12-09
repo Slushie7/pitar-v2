@@ -1,2 +1,11 @@
 #pragma once
-#define PITAR_VERSION "@PROJECT_VERSION@"
+#include <string>
+
+namespace pitar
+{
+    // e.g. "PiPedal v2.0.111"
+    inline const std::string PIPEDAL_VERSION{"PiPedal v@PROJECT_VERSION@"};
+    // the PiPedal version this Pitar was tested against (read by scripts/patch_pipedal)
+    inline const std::string PITAR_TESTED_AGAINST = "2.0.111";
+    inline const std::string PITAR_VERSION = "0.1.0";
+} // namespace pitar
