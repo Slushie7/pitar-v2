@@ -131,23 +131,14 @@ endif()""",
 
 
 def _patch_src_cmakelists(test: bool) -> None:
-    """Adds Pitar's source files, lgpio, and the systemd-tmpfiles rule for /etc/pitar to src/CMakeLists.txt"""
+    """Adds Pitar's source files and lgpio to src/CMakeLists.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'src/CMakeLists.txt', test, 'cmake') as file:
         # configure common/pitarVersion.h and create PITAR_SOURCES cmake variable
         SET_PPS = re.escape('set (PIPEDAL_SOURCES') + r'\s*$'
         file.prepend_code(
             SET_PPS,
-            """# systemd-tmpfiles rule that creates Pitar's config directory, /etc/pitar (applied by install.sh and
-# the .deb's postinst)
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/pitar.tmpfiles.conf "d /etc/pitar 0755 pitar pitar -\\n")
-install(
-    FILES ${CMAKE_CURRENT_BINARY_DIR}/pitar.tmpfiles.conf
-    DESTINATION /usr/lib/tmpfiles.d
-    RENAME pitar.conf
-)
-
-configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)
+            """configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)
 
 set (PITAR_SOURCES
     audio/pitarAudio.cpp audio/pitarAudio.h
@@ -207,27 +198,31 @@ message(STATUS "Using lgpio: ${LGPIO_LIB}")
         )
 
 
-_TMPFILES_CREATE = 'systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf'
+def _etc_pitar_setup(cmd_prefix: str = '') -> str:
+    """Shell code that creates Pitar's config directory, /etc/pitar, and an empty config.txt in it. An
+    existing config.txt is kept. Both are owned by the pitar user, so the config can be edited without sudo.
+    cmd_prefix goes before each command that needs root (install.sh puts sudo before its commands)."""
+
+    return f"""# Pitar's config directory, with an empty config file (an existing config.txt is kept)
+{cmd_prefix}install -d -m 0755 -o pitar -g pitar /etc/pitar || echo "Warning: failed to create /etc/pitar"
+if [ -d /etc/pitar ] && [ ! -e /etc/pitar/config.txt ]; then
+    {cmd_prefix}install -m 0644 -o pitar -g pitar /dev/null /etc/pitar/config.txt \\
+        || echo "Warning: failed to create /etc/pitar/config.txt"
+fi"""
 
 
 def _patch_postinst(test: bool) -> None:
-    """Makes the .deb's postinst create /etc/pitar from Pitar's systemd-tmpfiles rule"""
+    """Makes the .deb's postinst create /etc/pitar and an empty /etc/pitar/config.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'debian/postinst', test, 'shell') as file:
-        file.append_code(
-            '/usr/bin/pipedalconfig --install',
-            f'{_TMPFILES_CREATE} || echo "Warning: failed to create /etc/pitar (Pitar\'s config directory)"',
-        )
+        file.append_code('/usr/bin/pipedalconfig --install', _etc_pitar_setup())
 
 
 def _patch_install_sh(test: bool) -> None:
-    """Makes install.sh create /etc/pitar from Pitar's systemd-tmpfiles rule"""
+    """Makes install.sh create /etc/pitar and an empty /etc/pitar/config.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'install.sh', test, 'shell') as file:
-        file.append_code(
-            'sudo /usr/bin/pipedalconfig --install',
-            f'sudo {_TMPFILES_CREATE}',
-        )
+        file.append_code('sudo /usr/bin/pipedalconfig --install', _etc_pitar_setup('sudo '))
 
 
 def _patch_curl_cpp(test: bool) -> None:

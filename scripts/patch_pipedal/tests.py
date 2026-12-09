@@ -20,6 +20,7 @@ import io
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -1411,8 +1412,7 @@ EXPECT_AFTER_PATCH = {
         ('${PITAR_SOURCES}', 1),
         ('${LGPIO_LIB}', 2),
         ('configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)', 1),
-        ('${CMAKE_CURRENT_BINARY_DIR}/pitar.tmpfiles.conf', 2),
-        ('DESTINATION /usr/lib/tmpfiles.d', 1),
+        ('tmpfiles', 0),  # /etc/pitar is made by install.sh and the .deb's postinst
         ('    audio/pitarAudio.cpp audio/pitarAudio.h', 2),  # PITAR_SOURCES and pipedal_latency_test
         ('pipedaladmind PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}', 0),  # v1's admin daemon patch is gone
     ],
@@ -1421,8 +1421,14 @@ EXPECT_AFTER_PATCH = {
         ('if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")', 1),
         ('add_compile_options(-mcpu=cortex-a76)', 1),
     ],
-    'debian/postinst': [('systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf', 1)],
-    'install.sh': [('sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/pitar.conf', 1)],
+    'debian/postinst': [
+        ('\ninstall -d -m 0755 -o pitar -g pitar /etc/pitar', 1),
+        ('    install -m 0644 -o pitar -g pitar /dev/null /etc/pitar/config.txt', 1),
+    ],
+    'install.sh': [
+        ('sudo install -d -m 0755 -o pitar -g pitar /etc/pitar', 1),
+        ('sudo install -m 0644 -o pitar -g pitar /dev/null /etc/pitar/config.txt', 1),
+    ],
 }
 
 MANDATORY = [
@@ -1581,6 +1587,18 @@ def tree_shell_scripts_keep_their_shebang() -> None:
             first = texts[rel].split('\n', 1)[0]
             _true(f'{rel} still starts with its #! line (got {first!r})', first.startswith('#!'))
             _true(f'{rel} has the marker', lib.PATCH_SHELL_COMMENT in texts[rel])
+
+
+@_test
+@_tree_test
+def tree_shell_scripts_parse() -> None:
+    bash = shutil.which('bash')
+    _true('bash is installed', bash is not None)
+    with tempfile.TemporaryDirectory() as d:
+        _patched_copy(Path(d))
+        for rel in ('install.sh', 'debian/postinst'):
+            r = subprocess.run([bash or 'bash', '-n', str(Path(d) / rel)], check=False, capture_output=True, text=True)
+            _eq(f'bash -n {rel}: {r.stderr.strip()}', r.returncode, 0)
 
 
 @_test

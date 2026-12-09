@@ -63,9 +63,3 @@ target_include_directories(pitar_test PRIVATE
 )
 target_compile_options(pitar_test PRIVATE -Wall -Wextra -Wmissing-declarations -Wshadow -Werror=switch)
 target_link_libraries(pitar_test PRIVATE ${LGPIO_LIB} pthread)
-
-install(
-    FILES pitar.tmpfiles.conf
-    DESTINATION /usr/lib/tmpfiles.d
-    RENAME pitar.conf
-)
