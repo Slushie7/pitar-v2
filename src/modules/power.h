@@ -19,32 +19,32 @@ namespace pitar
 {
     namespace power
     {
-        namespace detail
+        struct BatteryState
         {
-            struct BatteryState
+            struct TimeRemaining
             {
-                struct TimeRemaining
-                {
-                    int hours;
-                    int minutes;
+                int hours;
+                int minutes;
 
-                    bool operator==(const TimeRemaining& other) const = default;
-                };
-
-                int charge_level;
-                bool is_charging;
-                std::optional<TimeRemaining> time_rem;
-
-                inline bool operator==(const BatteryState& other) const = default;
-
-                // Checks equality without considering time_rem (for Screens that display the
-                // current charge level without displaying the time remaining)
-                inline bool eq_without_time_rem(const BatteryState& other) const
-                {
-                    return charge_level == other.charge_level && is_charging == other.is_charging;
-                }
+                bool operator==(const TimeRemaining& other) const = default;
             };
 
+            int charge_level;
+            bool is_charging;
+            std::optional<TimeRemaining> time_rem;
+
+            inline bool operator==(const BatteryState& other) const = default;
+
+            // Checks equality without considering time_rem (for Screens that display the current
+            // charge level without displaying the time remaining)
+            inline bool eq_without_time_rem(const BatteryState& other) const
+            {
+                return charge_level == other.charge_level && is_charging == other.is_charging;
+            }
+        };
+
+        namespace detail
+        {
             inline lgpio::I2CDevice max17048;
             inline bool last_power_ok = true;
 
@@ -88,9 +88,9 @@ namespace pitar
             };
         } // namespace detail
 
-        inline std::optional<detail::BatteryState> read_battery_state() noexcept
+        inline std::optional<BatteryState> read_battery_state() noexcept
         {
-            std::optional<detail::BatteryState> current_read;
+            std::optional<BatteryState> current_read;
 
             try
             {
@@ -150,7 +150,7 @@ namespace pitar
                     }
 
                     bool is_charging = false;
-                    std::optional<detail::BatteryState::TimeRemaining> time_rem;
+                    std::optional<BatteryState::TimeRemaining> time_rem;
 
                     if (crate > 0)
                         is_charging = true;
@@ -169,13 +169,13 @@ namespace pitar
                             hrs_rem += 1.0;
                             mins_rem -= 60.0;
                         }
-                        time_rem = detail::BatteryState::TimeRemaining{static_cast<int>(hrs_rem),
-                                                                       static_cast<int>(mins_rem)};
+                        time_rem = BatteryState::TimeRemaining{static_cast<int>(hrs_rem),
+                                                               static_cast<int>(mins_rem)};
                     }
                     else // not charging or discharging
                         time_rem = std::nullopt;
 
-                    current_read = detail::BatteryState{charge_level, is_charging, time_rem};
+                    current_read = BatteryState{charge_level, is_charging, time_rem};
                 }
                 catch (...)
                 {

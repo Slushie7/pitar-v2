@@ -4,15 +4,12 @@
 #include <memory>
 #include <string_view>
 
-#include "common/pitarModule.h"
-#include "epd/pitarScreens.h"
+#include "common/screens.h"
 
 namespace pitar
 {
     namespace epd
     {
-        extern module::PitarModule& epd_module;
-
         // Show a new screen (nothing happens if it's the same as the current one)
         void update_screen(std::shared_ptr<screen::Screen> screen);
         // Queue a new alert to be displayed
