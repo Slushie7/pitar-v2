@@ -26,9 +26,9 @@ namespace pitar
     {
         namespace detail
         {
-            inline std::mutex mtx;
+            inline std::mutex epd_mtx;
             inline std::thread& epd_thread = *new std::thread;
-            inline std::condition_variable& worker_cv = *new std::condition_variable;
+            inline std::condition_variable& epd_cv = *new std::condition_variable;
 
             inline ssd1681::EPDDriver display;
 
@@ -38,7 +38,8 @@ namespace pitar
             inline std::shared_ptr<screen::Screen> final_screen = std::make_shared<screen::Blank>();
 
             // flags
-            inline bool teardown = false;
+            inline bool initialized = false;
+            inline bool teardown_requested = false;
             inline bool screen_updated = false;
 
             inline constexpr int MAX_PARTIALS = 5; // set to 0 to disable partial renders entirely
@@ -64,15 +65,15 @@ namespace pitar
                     bool final_render;
                     bool render_is_alert = false;
                     {
-                        std::unique_lock lock(mtx);
+                        std::unique_lock lock(epd_mtx);
 
                         if (retry_after.has_value())
-                            worker_cv.wait_for(lock, retry_after.value(), [] {
-                                return !display.is_initialized() || teardown;
+                            epd_cv.wait_for(lock, retry_after.value(), [] {
+                                return !display.is_initialized() || teardown_requested;
                             });
                         else
-                            worker_cv.wait(lock, [&last_was_alert] {
-                                return !display.is_initialized() || teardown ||
+                            epd_cv.wait(lock, [&last_was_alert] {
+                                return !display.is_initialized() || teardown_requested ||
                                        !alert_queue.empty() || screen_updated || last_was_alert;
                             });
 
@@ -90,7 +91,8 @@ namespace pitar
                             break;
                         }
 
-                        final_render = teardown; // display the final screen before exiting
+                        final_render =
+                            teardown_requested; // display the final screen before exiting
                         screen_updated = false;
                         last_was_alert = false;
 
@@ -140,7 +142,7 @@ namespace pitar
                         {
                             // if another item is still waiting to render, don't put the EPD to
                             // sleep
-                            std::lock_guard lock(mtx);
+                            std::lock_guard lock(epd_mtx);
                             sleep_after = final_render || (alert_queue.empty() && !screen_updated &&
                                                            !render_is_alert);
                         }
@@ -163,8 +165,9 @@ namespace pitar
                         if (auto alert = dynamic_cast<screen::TextAlert*>(to_render.get()))
                         {
                             // display the message for the desired amount of time
-                            std::unique_lock lock(mtx);
-                            worker_cv.wait_for(lock, alert->display_for, []() { return teardown; });
+                            std::unique_lock lock(epd_mtx);
+                            epd_cv.wait_for(lock, alert->display_for,
+                                            []() { return teardown_requested; });
                             last_was_alert = true;
                         }
 
@@ -195,7 +198,7 @@ namespace pitar
                         if (auto alert = dynamic_pointer_cast<screen::TextAlert>(to_render))
                         {
                             // failed to render an alert - put it back at the front of the queue
-                            std::lock_guard lock(mtx);
+                            std::lock_guard lock(epd_mtx);
                             alert_queue.push_front(std::move(alert));
                         }
                     }
@@ -209,7 +212,7 @@ namespace pitar
         // Show a new screen (nothing happens if it's the same as the current one)
         inline void update_screen(std::shared_ptr<screen::Screen> screen)
         {
-            std::lock_guard lock(detail::mtx);
+            std::lock_guard lock(detail::epd_mtx);
 
             // dedup the Screen - only trigger a render when the content has changed or a full
             // refresh is forced
@@ -218,7 +221,7 @@ namespace pitar
             {
                 detail::current_screen = std::move(screen);
                 detail::screen_updated = true;
-                detail::worker_cv.notify_one(); // wake the worker thread
+                detail::epd_cv.notify_one(); // wake the worker thread
             }
         }
 
@@ -233,7 +236,7 @@ namespace pitar
                 screen::TextAlert(std::string(message), display_for));
 
             {
-                std::lock_guard lock(detail::mtx);
+                std::lock_guard lock(detail::epd_mtx);
 
                 if (override_all)
                     detail::alert_queue.clear();
@@ -250,14 +253,14 @@ namespace pitar
                         detail::alert_queue.front()->allow_partial_refresh = false;
                 }
             }
-            detail::worker_cv.notify_one(); // wake the worker thread
+            detail::epd_cv.notify_one(); // wake the worker thread
         }
 
         inline void set_final_screen(std::shared_ptr<screen::Screen> screen)
         {
             screen->allow_partial_refresh = false;
 
-            std::lock_guard lock(detail::mtx);
+            std::lock_guard lock(detail::epd_mtx);
             detail::final_screen = std::move(screen);
         }
 
@@ -268,7 +271,7 @@ namespace pitar
 
         inline void reset_screens()
         {
-            std::lock_guard lock(detail::mtx);
+            std::lock_guard lock(detail::epd_mtx);
 
             detail::current_screen.reset();
             try
@@ -295,23 +298,48 @@ namespace pitar
 
         inline void init()
         {
+            std::lock_guard lock(detail::epd_mtx);
+
+            if (detail::initialized)
+                return;
+
             try
             {
-                detail::display.init(io_config::EPD_SPI_BUS, io_config::EPD_SPI_CH,
-                                     io_config::EPD_SPI_BAUD, io_config::GPIO_DEV_LABEL,
-                                     io_config::EPD_BUSY, io_config::EPD_DC, io_config::EPD_RES,
-                                     200, 200, io_config::EPD_ROTATION);
+                try
+                {
+                    detail::display.init(io_config::EPD_SPI_BUS, io_config::EPD_SPI_CH,
+                                         io_config::EPD_SPI_BAUD, io_config::GPIO_DEV_LABEL,
+                                         io_config::EPD_BUSY, io_config::EPD_DC, io_config::EPD_RES,
+                                         200, 200, io_config::EPD_ROTATION);
+                }
+                catch (...)
+                {
+                    throw std::runtime_error(
+                        std::format("display initialization failed ({})", fmt::ex_what()));
+                }
+
+                try
+                {
+                    detail::epd_thread = std::thread(detail::worker_fn);
+                }
+                catch (...)
+                {
+                    throw std::runtime_error(
+                        std::format("failed to start worker thread ({})", fmt::ex_what()));
+                }
             }
             catch (...)
             {
                 throw std::runtime_error(
-                    std::format("display initialization failed ({})", fmt::ex_what()));
+                    std::format("EPD initialization failed ({})", fmt::ex_what()));
             }
 
             // if there's a current_screen, tell the worker to immediately render upon startup
             // (otherwise the display will just retain whatever it was last showing until
             // main_worker updates it)
             detail::screen_updated = (detail::current_screen != nullptr);
+
+            detail::initialized = true;
         }
 
         inline void teardown() noexcept
@@ -320,9 +348,9 @@ namespace pitar
 
             try
             {
-                std::unique_lock lock(detail::mtx);
+                std::unique_lock lock(detail::epd_mtx);
 
-                detail::teardown = true;
+                detail::teardown_requested = true;
 
                 std::string err;
 
@@ -331,6 +359,7 @@ namespace pitar
                     try
                     {
                         lock.unlock();
+                        detail::epd_cv.notify_one();
                         detail::epd_thread.join();
                         lock.lock();
                     }
@@ -344,6 +373,8 @@ namespace pitar
 
                 try
                 {
+                    if (!lock.owns_lock())
+                        lock.lock();
                     detail::display.teardown(false);
                 }
                 catch (...)
@@ -360,7 +391,6 @@ namespace pitar
                 if (abort)
                 {
                     logging::error("Aborting PiPedal");
-                    logging::drain_logs();
                     std::abort();
                 }
             }

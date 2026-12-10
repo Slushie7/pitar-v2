@@ -39,7 +39,7 @@ add_executable(pitar_test
 
     # common
     src/common/config.h src/common/fmt.h src/modules/lgpioWrapper/lgpioWrapper.h src/modules/lgpioWrapper/lgpioWrapper.cpp
-    src/common/logging.h src/common/logging.cpp src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
+    src/common/logging.h src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
 
     # modules/ssd1681
     src/modules/ssd1681/fonts.h src/modules/ssd1681/fonts.cpp src/modules/ssd1681/ssd1681.h src/modules/ssd1681/ssd1681.cpp
