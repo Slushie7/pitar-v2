@@ -221,8 +221,7 @@ namespace pitar
             }
             catch (...)
             {
-                throw std::runtime_error(
-                    std::format("failed to close MAX17048 I2C connection ({})", fmt::ex_what()));
+                logging::error("failed to close MAX17048 I2C connection ({})", fmt::ex_what());
             }
         }
     } // namespace power

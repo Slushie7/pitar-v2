@@ -437,7 +437,7 @@ namespace pitar
                     do_update_channels(potentiometers);
                 }
 
-                void reset_channels()
+                void reset_channels() noexcept
                 {
                     auto do_reset_channels = []<typename R>(R& channels)
                         requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>

@@ -38,7 +38,6 @@ namespace pitar
             inline std::shared_ptr<screen::Screen> final_screen = std::make_shared<screen::Blank>();
 
             // flags
-            inline bool initialized = false;
             inline bool teardown_requested = false;
             inline bool screen_updated = false;
 
@@ -296,15 +295,12 @@ namespace pitar
             set_final_screen(std::make_shared<S>(std::move(screen)));
         }
 
-        inline void init()
+        inline void init() noexcept
         {
-            std::lock_guard lock(detail::epd_mtx);
-
-            if (detail::initialized)
-                return;
-
             try
             {
+                std::lock_guard lock(detail::epd_mtx);
+
                 try
                 {
                     detail::display.init(io_config::EPD_SPI_BUS, io_config::EPD_SPI_CH,
@@ -327,19 +323,16 @@ namespace pitar
                     throw std::runtime_error(
                         std::format("failed to start worker thread ({})", fmt::ex_what()));
                 }
+
+                // if there's a current_screen, tell the worker to immediately render upon startup
+                // (otherwise the display will just retain whatever it was last showing until
+                // main_worker updates it)
+                detail::screen_updated = (detail::current_screen != nullptr);
             }
             catch (...)
             {
-                throw std::runtime_error(
-                    std::format("EPD initialization failed ({})", fmt::ex_what()));
+                logging::error("EPD initialization failed ({})", fmt::ex_what());
             }
-
-            // if there's a current_screen, tell the worker to immediately render upon startup
-            // (otherwise the display will just retain whatever it was last showing until
-            // main_worker updates it)
-            detail::screen_updated = (detail::current_screen != nullptr);
-
-            detail::initialized = true;
         }
 
         inline void teardown() noexcept
