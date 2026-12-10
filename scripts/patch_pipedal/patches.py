@@ -142,7 +142,7 @@ def _patch_src_cmakelists(test: bool) -> None:
 
 set (PITAR_SOURCES
     audio/pitarAudio.cpp audio/pitarAudio.h
-    common/config.cpp common/config.h common/fmt.h common/ioConfig.h common/logging.cpp common/logging.h
+    common/config.h common/fmt.h common/ioConfig.h common/logging.cpp common/logging.h
     common/pitarVersion.h.in common/screens.h
     modules/blink.h modules/epd.h modules/gpio.h modules/power.h
     modules/lgpioWrapper/lgpioWrapper.cpp modules/lgpioWrapper/lgpioWrapper.h

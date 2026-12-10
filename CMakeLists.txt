@@ -38,7 +38,7 @@ add_executable(pitar_test
     src/audio/pitarAudio.cpp src/audio/pitarAudio.h
 
     # common
-    src/common/config.h src/common/config.cpp src/common/fmt.h src/modules/lgpioWrapper/lgpioWrapper.h src/modules/lgpioWrapper/lgpioWrapper.cpp
+    src/common/config.h src/common/fmt.h src/modules/lgpioWrapper/lgpioWrapper.h src/modules/lgpioWrapper/lgpioWrapper.cpp
     src/common/logging.h src/common/logging.cpp src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
 
     # modules/ssd1681
