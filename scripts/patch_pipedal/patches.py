@@ -65,7 +65,7 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         ) as spc:
             spc.prepend_code(
                 'if (value != this->hasPresetChanged)',
-                '\npitar::on_pedalboard_changed();\n',  #'\npitar::on_pedalboard_changed(false);\n',
+                '\npitar::pedal_value_changed();\n',  #'\npitar::on_pedalboard_changed(false);\n',
             )
 
         # patch PiPedalModel::FirePedalboardChanged
@@ -76,7 +76,7 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         ) as fpc:
             fpc.append_code(
                 re.escape('subscriber->OnPedalboardChanged(clientId, this->pedalboard);') + r'\s*}',
-                'pitar::on_pedalboard_changed();',  #'pitar::on_pedalboard_changed(true);',
+                'pitar::pedalboard_changed();',  #'pitar::on_pedalboard_changed(true);',
                 find_mode='re',
             )
 
@@ -141,13 +141,26 @@ def _patch_src_cmakelists(test: bool) -> None:
             """configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)
 
 set (PITAR_SOURCES
-    audio/pitarAudio.cpp audio/pitarAudio.h
-    common/config.h common/fmt.h common/ioConfig.h common/logging.h
-    common/pitarVersion.h.in common/screens.h
-    modules/blink.h modules/epd.h modules/gpio.h modules/power.h
-    modules/lgpioWrapper/lgpioWrapper.cpp modules/lgpioWrapper/lgpioWrapper.h
-    modules/ssd1681/fonts.cpp modules/ssd1681/fonts.h modules/ssd1681/ssd1681.cpp modules/ssd1681/ssd1681.h
-    pitar.cpp pitar.h
+    # audio patch
+    src/audio/pitarAudio.cpp src/audio/pitarAudio.h
+
+    # common/lgpioWrapper
+    src/common/lgpioWrapper/lgpioWrapper.h src/common/lgpioWrapper/lgpioWrapper.cpp
+
+    # common
+    src/common/config.h src/common/fmt.h
+    src/common/logging.h src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
+
+    # modules/sensors
+    src/modules/sensors/gpio.h src/modules/sensors/power.h
+
+    # modules/ssd1681
+    src/modules/ssd1681/fonts.h src/modules/ssd1681/fonts.cpp src/modules/ssd1681/ssd1681.h src/modules/ssd1681/ssd1681.cpp
+
+    # modules
+    src/modules/blink.h src/modules/epd.h src/modules/sensors.h
+
+    src/pitar.h src/pitar.cpp
 )
 """,
             find_mode='re',

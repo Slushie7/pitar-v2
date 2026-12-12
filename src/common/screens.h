@@ -6,7 +6,7 @@
 #include <string>
 #include <typeinfo>
 
-#include "modules/power.h"
+#include "modules/sensors/power.h"
 #include "modules/ssd1681/ssd1681.h"
 #include "src/common/pitarVersion.h"
 
@@ -87,10 +87,10 @@ namespace pitar
 
             struct WithBatteryState : public Screen
             {
-                power::BatteryState battery_state;
+                std::optional<power::BatteryState> battery_state;
 
                 explicit WithBatteryState(std::string text_, bool allow_partial_refresh_,
-                                          power::BatteryState battery_state_)
+                                          std::optional<power::BatteryState> battery_state_)
                     : Screen(text_, allow_partial_refresh_), battery_state(battery_state_)
                 {
                 }
@@ -103,18 +103,20 @@ namespace pitar
 
                 virtual std::string to_string() const override
                 {
-                    auto battery_state_str = std::format(
-                        "{{charge_level={}, is_charging={}, time_rem={}}}",
-                        battery_state.charge_level.has_value()
-                            ? std::format("{}%", battery_state.charge_level.value())
-                            : "unknown",
-                        battery_state.is_charging.has_value()
-                            ? std::format("{}", battery_state.is_charging.value())
-                            : "unknown",
-                        battery_state.time_rem.has_value()
-                            ? std::format("{}h {}m", battery_state.time_rem.value().hours,
-                                          battery_state.time_rem.value().minutes)
-                            : "unknown");
+                    std::string battery_state_str;
+                    if (!battery_state.has_value())
+                        battery_state_str = "unknown";
+                    else
+                    {
+                        auto bat_state = battery_state.value();
+                        battery_state_str = std::format(
+                            "{{charge_level={}%, is_charging={}, time_rem={}}}",
+                            bat_state.charge_level, bat_state.is_charging,
+                            bat_state.time_rem.has_value()
+                                ? std::format("{}h {}m", bat_state.time_rem.value().hours,
+                                              bat_state.time_rem.value().minutes)
+                                : "unknown");
+                    }
 
                     return Screen::to_string() +
                            std::format(", battery_state={}", battery_state_str);
@@ -134,7 +136,8 @@ namespace pitar
                            // Screens deriving from WithBatteryState simply draw the battery icon
                            // without displaying the estimated charge time remaining. The one screen
                            // that needs it (TelemetryScreen) does its own comparison
-                           battery_state.eq_without_time_rem(o.battery_state);
+                           ((!battery_state.has_value() && !o.battery_state.has_value()) ||
+                            battery_state.value().eq_without_time_rem(o.battery_state.value()));
                 }
 
                 Bounds draw_battery(EPDDriver& display, int cx, int cy, int length, int width,
@@ -143,7 +146,9 @@ namespace pitar
                     if (length <= 0 || width <= 0)
                         return Bounds(0, 0, 0, 0);
 
-                    int charge = std::clamp(battery_state.charge_level.value_or(0), 0, 100);
+                    const int charge = battery_state.has_value()
+                                           ? std::clamp(battery_state.value().charge_level, 0, 100)
+                                           : 0;
 
                     // the outline's brush extends (thickness / 2) past each edge: factor that
                     // into the total len and width
@@ -202,7 +207,7 @@ namespace pitar
                                       {ix0, iy1}};
                     display.draw_polygon(points, thickness, Color::Black, Brush::Square);
 
-                    if (!battery_state.charge_level.has_value())
+                    if (!battery_state.has_value())
                     {
                         // draw a big question mark
                         const fonts::Font& bat_unknown_font = fonts::get_best(tcw);
@@ -217,8 +222,7 @@ namespace pitar
                             .fill_bg_padding = Padding{2},
                         });
                     }
-                    else if (battery_state.is_charging.has_value() &&
-                             battery_state.is_charging.value())
+                    else if (battery_state.value().is_charging)
                     {
                         // draw a lightning bolt
                         const double z = static_cast<double>(cy1 - cy0) * 0.2; // overall size
@@ -260,7 +264,7 @@ namespace pitar
             struct WithHeader : public WithBatteryState
             {
                 explicit WithHeader(std::string text_, bool allow_partial_refresh_,
-                                    power::BatteryState battery_state_)
+                                    std::optional<power::BatteryState> battery_state_)
                     : WithBatteryState(text_, allow_partial_refresh_, battery_state_)
                 {
                 }
@@ -308,7 +312,8 @@ namespace pitar
                 std::string footer;
 
                 explicit WithChargeAlert(std::string header_, std::string message,
-                                         std::string footer_, power::BatteryState battery_state_)
+                                         std::string footer_,
+                                         std::optional<power::BatteryState> battery_state_)
                     : WithBatteryState(message, false, battery_state_), header(header_),
                       footer(footer_)
                 {
@@ -456,7 +461,8 @@ namespace pitar
 
             struct TextScreenBase : public WithHeader
             {
-                explicit TextScreenBase(std::string text_, power::BatteryState battery_state_)
+                explicit TextScreenBase(std::string text_,
+                                        std::optional<power::BatteryState> battery_state_)
                     : detail::WithHeader(text_, false, battery_state_)
                 {
                 }
@@ -496,7 +502,8 @@ namespace pitar
 
         struct TelemetryScreen final : public detail::TextScreenBase
         {
-            explicit TelemetryScreen(std::string preset_name, power::BatteryState battery_state_)
+            explicit TelemetryScreen(std::string preset_name,
+                                     std::optional<power::BatteryState> battery_state_)
                 : detail::TextScreenBase(preset_name, battery_state_)
             {
             }
@@ -509,19 +516,16 @@ namespace pitar
         private:
             std::string battery_telemetry_text() const
             {
-                if (!battery_state.charge_level.has_value())
+                if (!battery_state.has_value() || !battery_state.value().time_rem.has_value())
                     // failed to read MAX17048
                     return "Battery: ?";
 
-                if (battery_state.is_charging.has_value() && battery_state.is_charging.value())
+                if (battery_state.value().is_charging)
                     return "Charging";
-
-                if (!battery_state.time_rem.has_value())
-                    return "Battery: ?";
 
                 std::string time_str;
 
-                const auto [hrs_rem, mins_rem] = battery_state.time_rem.value();
+                const auto [hrs_rem, mins_rem] = battery_state.value().time_rem.value();
 
                 if (hrs_rem > 99)
                     time_str = "> 99h";
@@ -569,7 +573,7 @@ namespace pitar
 
             explicit AnalogScreen(std::string param, double value_, double value_min_,
                                   double value_max_, bool allow_partial_refresh_,
-                                  power::BatteryState battery_state_)
+                                  std::optional<power::BatteryState> battery_state_)
                 : detail::WithHeader(param, allow_partial_refresh_, battery_state_),
                   value(std::round(value_ * 10.0) / 10.0), // round value to one decimal place
                   value_min(value_min_), value_max(value_max_)
@@ -727,7 +731,8 @@ namespace pitar
         {
             int seconds_remaining;
 
-            explicit ShutdownPending(int seconds_remaining_, power::BatteryState battery_state_)
+            explicit ShutdownPending(int seconds_remaining_,
+                                     std::optional<power::BatteryState> battery_state_)
                 : detail::WithChargeAlert(
                       "LOW BATTERY",
                       seconds_remaining_ > 0 ? std::format("Shutdown in {}s", seconds_remaining_)
@@ -759,7 +764,7 @@ namespace pitar
 
         struct PleaseRecharge final : public detail::WithChargeAlert
         {
-            explicit PleaseRecharge(power::BatteryState battery_state_)
+            explicit PleaseRecharge(std::optional<power::BatteryState> battery_state_)
                 : detail::WithChargeAlert("", "Please Recharge", "", battery_state_)
             {
             }
@@ -772,7 +777,8 @@ namespace pitar
 
         struct TextScreen final : public detail::TextScreenBase
         {
-            explicit TextScreen(std::string text_, power::BatteryState battery_state_)
+            explicit TextScreen(std::string text_,
+                                std::optional<power::BatteryState> battery_state_)
                 : detail::TextScreenBase(text_, battery_state_)
             {
             }

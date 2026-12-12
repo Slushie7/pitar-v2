@@ -12,8 +12,8 @@
 
 #include "common/fmt.h"
 #include "common/ioConfig.h"
+#include "common/lgpioWrapper/lgpioWrapper.h"
 #include "common/logging.h"
-#include "lgpioWrapper/lgpioWrapper.h"
 
 namespace pitar
 {
@@ -172,8 +172,6 @@ namespace pitar
                         time_rem = BatteryState::TimeRemaining{static_cast<int>(hrs_rem),
                                                                static_cast<int>(mins_rem)};
                     }
-                    else // not charging or discharging
-                        time_rem = std::nullopt;
 
                     current_read = BatteryState{charge_level, is_charging, time_rem};
                 }

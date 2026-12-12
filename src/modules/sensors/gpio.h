@@ -8,16 +8,18 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
 
 #include "common/config.h"
+#include "common/events.h"
 #include "common/fmt.h"
 #include "common/ioConfig.h"
+#include "common/lgpioWrapper/lgpioWrapper.h"
 #include "common/logging.h"
-#include "lgpioWrapper/lgpioWrapper.h"
 
 namespace pitar
 {
@@ -25,20 +27,18 @@ namespace pitar
     {
         namespace detail
         {
+            inline std::mutex gpio_mtx;
             inline std::uint16_t analog_mask = 0xFFF;
             inline lgpio::SPIDevice mcp3208;
 
-            inline constexpr auto GPIO_LOOP_PERIOD = std::chrono::milliseconds(25);
             inline constexpr auto BTN_DEBOUNCE = std::chrono::milliseconds(25);
             inline constexpr auto ADC_READ_ATTEMPTS = 2;
 
             struct AnalogState
             {
                 const bool enabled;
-                const bool triggered;
 
-                AnalogState(bool enabled_, bool triggered_)
-                    : enabled(enabled_), triggered(triggered_)
+                AnalogState(bool enabled_) : enabled(enabled_)
                 {
                 }
 
@@ -55,14 +55,12 @@ namespace pitar
             protected:
                 const std::uint8_t mcp_ch;
                 bool enabled = true;
-                bool isr_is_ready = false;
 
-                virtual std::string class_name() const = 0;
+                virtual constexpr std::string class_name() const = 0;
 
-                virtual void reset_state() noexcept
+                virtual void reset_state(const std::unique_lock<std::mutex>&) noexcept
                 {
                     enabled = true;
-                    isr_is_ready = false;
                 }
 
             public:
@@ -72,29 +70,22 @@ namespace pitar
                 }
                 virtual ~AnalogChannel() = default;
 
-                bool isr_ready() const noexcept
+                void enable()
                 {
-                    return enabled && isr_is_ready;
-                }
-
-                void clear_isr() noexcept
-                {
-                    isr_is_ready = false;
-                }
-
-                void enable() noexcept
-                {
+                    std::lock_guard lock(gpio_mtx);
                     enabled = true;
                 }
-                void disable() noexcept
+
+                void disable()
                 {
+                    std::lock_guard lock(gpio_mtx);
                     enabled = false;
                 }
 
             protected:
                 // Read the analog channel and fire its ISR if appropriate. Throws
                 // std::runtime_error on read or ISR failure.
-                virtual void update_state() = 0;
+                virtual void update_state(const std::unique_lock<std::mutex>&) = 0;
 
                 // Reads the ADC channel for the AnalogChannel and returns the result, normalized to
                 // the range [0.0, 1.0]
@@ -157,10 +148,9 @@ namespace pitar
                 const bool pressed;
                 const std::chrono::milliseconds duration_pressed;
 
-                ButtonState(bool enabled_, bool triggered_, bool pressed_,
+                ButtonState(bool enabled_, bool pressed_,
                             std::chrono::milliseconds duration_pressed_)
-                    : AnalogState(enabled_, triggered_), pressed(pressed_),
-                      duration_pressed(duration_pressed_)
+                    : AnalogState(enabled_), pressed(pressed_), duration_pressed(duration_pressed_)
                 {
                 }
 
@@ -179,44 +169,62 @@ namespace pitar
                 };
 
             private:
+                events::EventButton event_button;
                 Trigger trigger = Trigger::OnPress;
                 bool pressed = false;
                 std::chrono::steady_clock::time_point first_pressed;
                 // first low sample of a release that hasn't been debounced yet
                 std::optional<std::chrono::steady_clock::time_point> first_released;
+                bool isr_triggered = false;
 
                 std::chrono::milliseconds ms_since_first_pressed(
                     std::chrono::steady_clock::time_point time_pt =
                         std::chrono::steady_clock::now()) const
                 {
+                    std::lock_guard lock(gpio_mtx);
                     return fmt::to_ms(time_pt - first_pressed);
                 }
 
             public:
-                Button(const std::string& name_, std::uint8_t mcp_ch_, Trigger trigger_)
-                    : AnalogChannel(name_, mcp_ch_), trigger(trigger_)
+                Button(const std::string& name_, std::uint8_t mcp_ch_,
+                       events::EventButton event_button_, Trigger trigger_)
+                    : AnalogChannel(name_, mcp_ch_), event_button(event_button_), trigger(trigger_)
                 {
                 }
 
-                std::string class_name() const override
+                constexpr std::string class_name() const override
                 {
                     return "Button";
                 }
 
                 bool is_pressed() const noexcept
                 {
+                    std::lock_guard lock(gpio_mtx);
                     return enabled && pressed;
                 }
 
                 ButtonState get_state() const noexcept
                 {
+                    std::lock_guard lock(gpio_mtx);
+
                     const auto duration_pressed =
                         pressed ? ms_since_first_pressed() : std::chrono::milliseconds{0};
-                    return ButtonState{enabled, isr_is_ready, pressed, duration_pressed};
+                    return ButtonState{enabled, pressed, duration_pressed};
+                }
+
+                void abort_isr_event(std::vector<events::event_t>* local_queue = nullptr) noexcept
+                {
+                    std::lock_guard lock(gpio_mtx);
+
+                    isr_triggered = true;
+
+                    events::remove_events_of_type<events::ButtonPressedEvent>(
+                        local_queue,
+                        [this](const Button& e) { return e.event_button == event_button; });
                 }
 
             protected:
-                virtual void update_state() override
+                virtual void update_state(const std::unique_lock<std::mutex>&) override
                 {
                     if (!enabled)
                         return;
@@ -228,7 +236,11 @@ namespace pitar
                         throw std::runtime_error("indeterminate button state");
 
                     const auto now = std::chrono::steady_clock::now();
-                    std::chrono::milliseconds duration_pressed{};
+
+                    auto add_pressed_event = [this](std::chrono::milliseconds duration_pressed) {
+                        events::add_event(
+                            events::ButtonPressedEvent{event_button, duration_pressed});
+                    };
 
                     if (current_value >= 0.5) // currently pressed
                     {
@@ -239,18 +251,20 @@ namespace pitar
                         {
                             // reset the debounce and ISR conditions
                             first_pressed = now;
-                            isr_is_ready = false;
+                            isr_triggered = false;
                             pressed = true;
                         }
-                        else // continued press - check conditions for ISR
+                        else if (trigger == Trigger::OnPress && !isr_triggered)
                         {
+                            // continued press - check conditions for ISR
+
                             auto ms_since_pressed = ms_since_first_pressed(now);
 
-                            if (trigger == Trigger::OnPress && !isr_is_ready &&
-                                ms_since_pressed >= BTN_DEBOUNCE)
+                            if (ms_since_pressed >= BTN_DEBOUNCE)
                             {
-                                isr_is_ready = true;
-                                duration_pressed = ms_since_pressed;
+                                // debounce time passed and still pressed - fire ISR
+                                isr_triggered = true;
+                                add_pressed_event(ms_since_pressed);
                             }
                         }
                     }
@@ -265,12 +279,12 @@ namespace pitar
                             // time between first_pressed and first_released
                             auto ms_pressed = ms_since_first_pressed(first_released.value());
 
-                            if (trigger == Trigger::OnRelease && !isr_is_ready &&
+                            if (trigger == Trigger::OnRelease && !isr_triggered &&
                                 ms_pressed >= BTN_DEBOUNCE)
                             {
                                 // Trigger::OnRelease
-                                isr_is_ready = true;
-                                duration_pressed = ms_pressed;
+                                isr_triggered = true;
+                                add_pressed_event(ms_pressed);
                             }
 
                             pressed = false;
@@ -279,13 +293,13 @@ namespace pitar
                     }
                 }
 
-                virtual void reset_state() noexcept override
+                virtual void reset_state(const std::unique_lock<std::mutex>& lock) noexcept override
                 {
-                    AnalogChannel::reset_state();
+                    AnalogChannel::reset_state(lock);
                     pressed = false;
                     first_pressed = {};
                     first_released.reset();
-                    isr_is_ready = false;
+                    isr_triggered = false;
                 }
             };
 
@@ -295,8 +309,8 @@ namespace pitar
             {
                 const std::optional<double> position;
 
-                PotState(bool enabled_, bool triggered_, std::optional<double> position_)
-                    : AnalogState(enabled_, triggered_), position(position_)
+                PotState(bool enabled_, std::optional<double> position_)
+                    : AnalogState(enabled_), position(position_)
                 {
                 }
 
@@ -338,23 +352,46 @@ namespace pitar
 
                 PotState get_state() const noexcept
                 {
-                    return PotState{enabled, isr_is_ready, position};
+                    return PotState{enabled, position};
                 }
 
             protected:
                 // Read the current ADC value for this potentiometer. If the value has changed since
                 // the last read, trigger the ISR handler
-                virtual void update_state() override
+                virtual void update_state(const std::unique_lock<std::mutex>&) override
                 {
-                    double current_value;
-
                     if (!enabled)
                         return;
 
-                    // try to read current value (throws on failure)
                     try
                     {
-                        current_value = AnalogChannel::read_adc_channel();
+                        // try to read current value (throws on failure)
+                        double current_value = AnalogChannel::read_adc_channel();
+
+                        // consecutive identical ADC reads needed for a reading
+                        int consec_readings_needed = config::get_analog_consec_readings();
+
+                        if (consec_readings_needed <= 1 || current_value == last_read ||
+                            !last_read.has_value())
+                        {
+                            consec_same_reads++;
+                            if (consec_same_reads >= consec_readings_needed)
+                            {
+                                if (trigger == Trigger::OnRead ||
+                                    (trigger == Trigger::OnChange && position != current_value))
+                                {
+                                    events::add_event(events::PotPositionEvent(position.value()));
+                                }
+                                position = current_value;
+                                // clamp to prevent overflow
+                                consec_same_reads = consec_readings_needed;
+                            }
+                        }
+                        else
+                            // current_value != last_read && last_read.has_value()
+                            consec_same_reads = 1;
+
+                        last_read = current_value;
                     }
                     catch (...)
                     {
@@ -362,37 +399,11 @@ namespace pitar
                         consec_same_reads = 0;
                         throw;
                     }
-
-                    // good read
-
-                    // consecutive identical ADC reads needed for a reading
-                    int consec_readings_needed = config::get_analog_consec_readings();
-
-                    if (consec_readings_needed <= 1 || (current_value == last_read) ||
-                        !last_read.has_value())
-                    {
-                        consec_same_reads++;
-                        if (consec_same_reads >= consec_readings_needed)
-                        {
-                            if (trigger == Trigger::OnRead ||
-                                (trigger == Trigger::OnChange && position != current_value))
-                            {
-                                isr_is_ready = true;
-                            }
-                            position = current_value;
-                            consec_same_reads = consec_readings_needed; // clamp to prevent overflow
-                        }
-                    }
-                    else
-                        // current_value != last_read && last_read.has_value()
-                        consec_same_reads = 1;
-
-                    last_read = current_value;
                 }
 
-                virtual void reset_state() noexcept override
+                virtual void reset_state(const std::unique_lock<std::mutex>& lock) noexcept override
                 {
-                    AnalogChannel::reset_state();
+                    AnalogChannel::reset_state(lock);
                     position.reset();
                     last_read.reset();
                     consec_same_reads = 0;
@@ -416,14 +427,16 @@ namespace pitar
 
                 void update_channels()
                 {
-                    auto do_update_channels = []<typename R>(R& channels)
+                    std::unique_lock lock(gpio_mtx);
+
+                    auto do_update_channels = [&lock]<typename R>(R& channels)
                         requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
                     {
                         for (auto& ch : channels)
                         {
                             try
                             {
-                                ch.update_state();
+                                ch.update_state(lock);
                             }
                             catch (...)
                             {
@@ -439,11 +452,13 @@ namespace pitar
 
                 void reset_channels() noexcept
                 {
-                    auto do_reset_channels = []<typename R>(R& channels)
+                    std::unique_lock lock(gpio_mtx);
+
+                    auto do_reset_channels = [&lock]<typename R>(R& channels)
                         requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
                     {
                         for (auto& ch : channels)
-                            ch.reset_state();
+                            ch.reset_state(lock);
                     };
 
                     do_reset_channels(buttons);
@@ -454,9 +469,12 @@ namespace pitar
             // GPIO handler for Pitar's GPIO (needed to call protected AnalogChannel::update_state)
             inline GPIOHandler gpio_handler{
                 std::to_array<Button>({
-                    {"button_left", io_config::BTN_LEFT_CH, Button::Trigger::OnRelease},
-                    {"button_mode", io_config::BTN_MODE_CH, Button::Trigger::OnRelease},
-                    {"button_right", io_config::BTN_RIGHT_CH, Button::Trigger::OnRelease},
+                    {"button_left", io_config::BTN_LEFT_CH, events::EventButton::Left,
+                     Button::Trigger::OnRelease},
+                    {"button_mode", io_config::BTN_MODE_CH, events::EventButton::Mode,
+                     Button::Trigger::OnRelease},
+                    {"button_right", io_config::BTN_RIGHT_CH, events::EventButton::Right,
+                     Button::Trigger::OnRelease},
                 }),
                 std::to_array<Potentiometer>({
                     {"pot_input", io_config::POT_INPUT_CH, Potentiometer::Trigger::OnChange},

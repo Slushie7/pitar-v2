@@ -49,161 +49,170 @@ namespace pitar
             inline constexpr std::chrono::milliseconds FINAL_TIMEOUT{3000};
             inline constexpr auto RETRY_AFTER_MIN = std::chrono::milliseconds{300};
 
-            inline void worker_fn()
+            inline void worker_fn() noexcept
             {
-                std::optional<std::chrono::milliseconds> retry_after;
-                bool first_render = true;
-                bool last_was_alert = false; // render again immediately after an alert is shown
-                int num_partials = 0;
-                int consec_failed_renders = 0;
-
-                for (;;)
+                try
                 {
-                    bool partial;
-                    std::shared_ptr<screen::Screen> to_render;
-                    bool final_render;
-                    bool render_is_alert = false;
+                    std::optional<std::chrono::milliseconds> retry_after;
+                    bool first_render = true;
+                    bool last_was_alert = false; // render again immediately after an alert is shown
+                    int num_partials = 0;
+                    int consec_failed_renders = 0;
+
+                    for (;;)
                     {
-                        std::unique_lock lock(epd_mtx);
-
-                        if (retry_after.has_value())
-                            epd_cv.wait_for(lock, retry_after.value(), [] {
-                                return !display.is_initialized() || teardown_requested;
-                            });
-                        else
-                            epd_cv.wait(lock, [&last_was_alert] {
-                                return !display.is_initialized() || teardown_requested ||
-                                       !alert_queue.empty() || screen_updated || last_was_alert;
-                            });
-
-                        if (!display.is_initialized())
+                        bool partial;
+                        std::shared_ptr<screen::Screen> to_render;
+                        bool final_render;
+                        bool render_is_alert = false;
                         {
-                            logging::warning("Display is not initialized - exiting worker loop");
-                            break;
-                        }
-
-                        if (consec_failed_renders > MAX_CONSEC_FAILED_RENDERS)
-                        {
-                            logging::error(
-                                "Render to EPD failed {} times in a row - exiting worker loop",
-                                consec_failed_renders);
-                            break;
-                        }
-
-                        final_render =
-                            teardown_requested; // display the final screen before exiting
-                        screen_updated = false;
-                        last_was_alert = false;
-
-                        // get the current item to render
-
-                        if (final_render)
-                            // display final_screen before tearing down (no retry will be made)
-                            to_render = final_screen;
-                        else if (!alert_queue.empty())
-                        {
-                            // get the alert item to display
-                            to_render = std::move(alert_queue.front());
-                            alert_queue.pop_front();
-                            render_is_alert = true;
-                        }
-                        else
-                            // display current_screen
-                            to_render = current_screen;
-
-                        if (!to_render)
-                            continue;
-
-                        // determine whether or not to do a partial refresh
-                        if (first_render || !to_render->allow_partial_refresh ||
-                            num_partials >= MAX_PARTIALS || retry_after.has_value())
-                        {
-                            // full render (screen flashes)
-                            partial = false;
-                            num_partials = 0;
-                        }
-                        else
-                        {
-                            partial = true;
-                            ++num_partials;
-                        }
-                    }
-
-                    try
-                    {
-                        // try to render the Screen on the EPD
-                        logging::debug("Rendering (partial={})", partial);
-
-                        // fill the EPD's display buffer with to_render's content
-                        to_render->paint_screen(display);
-
-                        bool sleep_after;
-                        {
-                            // if another item is still waiting to render, don't put the EPD to
-                            // sleep
-                            std::lock_guard lock(epd_mtx);
-                            sleep_after = final_render || (alert_queue.empty() && !screen_updated &&
-                                                           !render_is_alert);
-                        }
-
-                        std::optional<std::chrono::milliseconds> timeout;
-                        if (final_render)
-                            timeout = FINAL_TIMEOUT;
-
-                        // note: don't sleep after first render (it gets pushed twice)
-                        display.display(partial, sleep_after && !first_render, timeout);
-                        if (first_render)
-                        {
-                            // first render gets pushed again as a partial - better contrast
-                            display.display(true, sleep_after, timeout);
-                            first_render = false;
-                        }
-                        retry_after.reset();
-                        consec_failed_renders = 0;
-
-                        if (auto alert = dynamic_cast<screen::TextAlert*>(to_render.get()))
-                        {
-                            // display the message for the desired amount of time
                             std::unique_lock lock(epd_mtx);
-                            epd_cv.wait_for(lock, alert->display_for,
-                                            []() { return teardown_requested; });
-                            last_was_alert = true;
+
+                            if (retry_after.has_value())
+                                epd_cv.wait_for(lock, retry_after.value(), [] {
+                                    return !display.is_initialized() || teardown_requested;
+                                });
+                            else
+                                epd_cv.wait(lock, [&last_was_alert] {
+                                    return !display.is_initialized() || teardown_requested ||
+                                           !alert_queue.empty() || screen_updated || last_was_alert;
+                                });
+
+                            if (!display.is_initialized())
+                            {
+                                logging::warning(
+                                    "Display is not initialized - exiting worker loop");
+                                break;
+                            }
+
+                            if (consec_failed_renders > MAX_CONSEC_FAILED_RENDERS)
+                            {
+                                logging::error(
+                                    "Render to EPD failed {} times in a row - exiting worker loop",
+                                    consec_failed_renders);
+                                break;
+                            }
+
+                            final_render =
+                                teardown_requested; // display the final screen before exiting
+                            screen_updated = false;
+                            last_was_alert = false;
+
+                            // get the current item to render
+
+                            if (final_render)
+                                // display final_screen before tearing down (no retry will be made)
+                                to_render = final_screen;
+                            else if (!alert_queue.empty())
+                            {
+                                // get the alert item to display
+                                to_render = std::move(alert_queue.front());
+                                alert_queue.pop_front();
+                                render_is_alert = true;
+                            }
+                            else
+                                // display current_screen
+                                to_render = current_screen;
+
+                            if (!to_render)
+                                continue;
+
+                            // determine whether or not to do a partial refresh
+                            if (first_render || !to_render->allow_partial_refresh ||
+                                num_partials >= MAX_PARTIALS || retry_after.has_value())
+                            {
+                                // full render (screen flashes)
+                                partial = false;
+                                num_partials = 0;
+                            }
+                            else
+                            {
+                                partial = true;
+                                ++num_partials;
+                            }
                         }
 
-                        logging::debug("Rendered:\n  {}", to_render->to_string());
-                    }
-                    catch (...)
-                    {
-                        // failed render
-
-                        // tell the EPD to enter sleep mode and log the error
-                        std::string err = std::format("failed to render {} on EPD ({})",
-                                                      to_render->class_name(), fmt::ex_what());
                         try
                         {
-                            display.deepsleep();
+                            // try to render the Screen on the EPD
+                            logging::debug("Rendering (partial={})", partial);
+
+                            // fill the EPD's display buffer with to_render's content
+                            to_render->paint_screen(display);
+
+                            bool sleep_after;
+                            {
+                                // if another item is still waiting to render, don't put the EPD to
+                                // sleep
+                                std::lock_guard lock(epd_mtx);
+                                sleep_after = final_render || (alert_queue.empty() &&
+                                                               !screen_updated && !render_is_alert);
+                            }
+
+                            std::optional<std::chrono::milliseconds> timeout;
+                            if (final_render)
+                                timeout = FINAL_TIMEOUT;
+
+                            // note: don't sleep after first render (it gets pushed twice)
+                            display.display(partial, sleep_after && !first_render, timeout);
+                            if (first_render)
+                            {
+                                // first render gets pushed again as a partial - better contrast
+                                display.display(true, sleep_after, timeout);
+                                first_render = false;
+                            }
+                            retry_after.reset();
+                            consec_failed_renders = 0;
+
+                            if (auto alert = dynamic_cast<screen::TextAlert*>(to_render.get()))
+                            {
+                                // display the message for the desired amount of time
+                                std::unique_lock lock(epd_mtx);
+                                epd_cv.wait_for(lock, alert->display_for,
+                                                []() { return teardown_requested; });
+                                last_was_alert = true;
+                            }
+
+                            logging::debug("Rendered:\n  {}", to_render->to_string());
                         }
                         catch (...)
                         {
-                            fmt::str_join(err, std::format("failed to activate EPD sleep mode ({})",
-                                                           fmt::ex_what()));
-                        }
-                        logging::error("{}", err);
+                            // failed render
 
-                        consec_failed_renders++;
-                        retry_after =
-                            retry_after.has_value() ? retry_after.value() * 2 : RETRY_AFTER_MIN;
+                            // tell the EPD to enter sleep mode and log the error
+                            std::string err = std::format("failed to render {} on EPD ({})",
+                                                          to_render->class_name(), fmt::ex_what());
+                            try
+                            {
+                                display.deepsleep();
+                            }
+                            catch (...)
+                            {
+                                fmt::str_join(err,
+                                              std::format("failed to activate EPD sleep mode ({})",
+                                                          fmt::ex_what()));
+                            }
+                            logging::error("{}", err);
 
-                        if (auto alert = dynamic_pointer_cast<screen::TextAlert>(to_render))
-                        {
-                            // failed to render an alert - put it back at the front of the queue
-                            std::lock_guard lock(epd_mtx);
-                            alert_queue.push_front(std::move(alert));
+                            consec_failed_renders++;
+                            retry_after =
+                                retry_after.has_value() ? retry_after.value() * 2 : RETRY_AFTER_MIN;
+
+                            if (auto alert = dynamic_pointer_cast<screen::TextAlert>(to_render))
+                            {
+                                // failed to render an alert - put it back at the front of the queue
+                                std::lock_guard lock(epd_mtx);
+                                alert_queue.push_front(std::move(alert));
+                            }
                         }
+
+                        if (final_render)
+                            break;
                     }
-
-                    if (final_render)
-                        break;
+                }
+                catch (...)
+                {
+                    logging::error("EPD worker thread quit unexpectedly ({})", fmt::ex_what());
                 }
             }
         } // namespace detail

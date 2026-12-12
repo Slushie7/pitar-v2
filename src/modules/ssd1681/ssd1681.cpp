@@ -11,8 +11,8 @@
 #include <utility>
 
 #include "common/fmt.h"
+#include "common/lgpioWrapper/lgpioWrapper.h"
 #include "fonts.h"
-#include "modules/lgpioWrapper/lgpioWrapper.h"
 #include "ssd1681.h"
 
 namespace ssd1681

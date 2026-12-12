@@ -37,21 +37,28 @@ add_executable(pitar_test
     # audio patch
     src/audio/pitarAudio.cpp src/audio/pitarAudio.h
 
+    # common/lgpioWrapper
+    src/common/lgpioWrapper/lgpioWrapper.h src/common/lgpioWrapper/lgpioWrapper.cpp
+
     # common
-    src/common/config.h src/common/fmt.h src/modules/lgpioWrapper/lgpioWrapper.h src/modules/lgpioWrapper/lgpioWrapper.cpp
+    src/common/config.h src/common/fmt.h
     src/common/logging.h src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
+
+    # modules/sensors
+    src/modules/sensors/gpio.h src/modules/sensors/power.h
 
     # modules/ssd1681
     src/modules/ssd1681/fonts.h src/modules/ssd1681/fonts.cpp src/modules/ssd1681/ssd1681.h src/modules/ssd1681/ssd1681.cpp
 
     # modules
-    src/modules/blink.h src/modules/epd.h src/modules/gpio.h src/modules/power.h
+    src/modules/blink.h src/modules/epd.h src/modules/sensors.h
 
     src/pitar.h src/pitar.cpp
 
     # stubs
     src/stubs/PiPedalModel.hpp src/stubs/PiPedalModel.cpp src/stubs/Lv2Log.hpp
     src/stubs/Pedalboard.hpp src/stubs/Pedalboard.cpp src/stubs/Updater.hpp
+    src/common/events.h
 )
 
 # stub/ FIRST so PiPedal stubs resolve to the fakes

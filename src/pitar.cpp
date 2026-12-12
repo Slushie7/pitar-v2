@@ -8,9 +8,13 @@
 #include "PiPedalModel.hpp"
 
 #include "common/config.h"
+#include "common/events.h"
 #include "common/fmt.h"
 #include "common/ioConfig.h"
 #include "common/logging.h"
+#include "modules/epd.h"
+#include "modules/sensors/gpio.h"
+#include "modules/sensors/power.h"
 #include "pitar.h"
 
 namespace pitar
@@ -24,15 +28,9 @@ namespace pitar
 
     static constexpr auto LOOP_PERIOD = std::chrono::milliseconds{25};
 
-    std::string pipedal_upgrade_version;
-    static std::atomic<bool> pedalboard_changed{false};
-
-    static void worker_fn(config_file::Config config, pipedal::PiPedalModel* pipedal_model,
+    static void worker_fn(pipedal::PiPedalModel* pipedal_model,
                           std::recursive_mutex* pipedal_mtx) noexcept
     {
-        
-        
-        
         try
         {
             for (;;)
@@ -41,20 +39,21 @@ namespace pitar
                     break;
 
                 auto now = std::chrono::steady_clock::now();
-
                 auto wake_at = now + LOOP_PERIOD;
 
-                std::unique_lock lock(worker_mtx);
+                gpio::update_channels();
 
+                auto events = events::drain_events();
+
+                std::unique_lock lock(worker_mtx);
                 worker_cv.wait_until(lock, wake_at, [] { return teardown.load(); });
             }
         }
         catch (...)
         {
-            logging::error("Pitar's worker loop quit unexpectedly ({})", fmt::ex_what());
+            logging::error("Main worker thread quit unexpectedly ({})", fmt::ex_what());
+            close(false);
         }
-
-        close(false);
     }
 
     void start(pipedal::PiPedalModel& pipedal_model_, std::recursive_mutex& pipedal_mtx_) noexcept
@@ -62,9 +61,9 @@ namespace pitar
         if (started.load())
             return;
 
-        auto config = config_file::try_load_config();
+        config::try_load_config();
 
-        if (!config.get_pitar_enabled())
+        if (!config::get_pitar_enabled())
         {
             logging::info("Pitar disabled per {}", io_config::CONFIG_PATH.c_str());
             return;
@@ -72,7 +71,7 @@ namespace pitar
 
         try
         {
-            worker_thread = std::thread(worker_fn, config, &pipedal_model_, &pipedal_mtx_);
+            worker_thread = std::thread(worker_fn, &pipedal_model_, &pipedal_mtx_);
         }
         catch (...)
         {
@@ -84,28 +83,50 @@ namespace pitar
 
     void close(bool join_worker) noexcept
     {
+        bool join_failed = false;
+
         teardown.store(true);
 
         if (join_worker && worker_thread.joinable())
         {
             try
             {
+                worker_cv.notify_one();
                 worker_thread.join();
             }
             catch (...)
             {
-                logging::error("Failed to join worker thread ({})", fmt::ex_what());
-                std::abort();
+                join_failed = true;
             }
         }
 
+        epd::teardown();
+        gpio::teardown();
+        power::teardown();
+
         started.store(false);
+
+        if (join_failed)
+        {
+            logging::error("Failed to join worker thread ({})", fmt::ex_what());
+            std::abort();
+        }
     }
 
-    void on_pedalboard_changed() noexcept
+    void pedalboard_changed() noexcept
     {
-        pedalboard_changed.store(true);
-        worker_cv.notify_one();
+        if (!started.load() || teardown.load())
+            return;
+
+        events::add_event(events::PedalboardChangedEvent{});
+    }
+
+    void pedal_value_changed() noexcept
+    {
+        if (!started.load() || teardown.load())
+            return;
+
+        events::add_event(events::PedalValueChangedEvent{});
     }
 
     void on_update_status_changed(const pipedal::UpdateStatus& pipedal_upgrade_status) noexcept
@@ -139,21 +160,7 @@ namespace pitar
                 }
 
                 if (release && release->UpdateAvailable())
-                {
-                    try
-                    {
-                        {
-                            std::lock_guard lock(worker_mtx);
-                            pipedal_upgrade_version = release->UpgradeVersion();
-                        }
-                        worker_cv.notify_one();
-                    }
-                    catch (...)
-                    {
-                        throw std::runtime_error(std::format(
-                            "main_worker::pipedal_upgrade_status failed ({})", fmt::ex_what()));
-                    }
-                }
+                    events::add_event(events::UpdateAvailableEvent{release->UpgradeVersion()});
             }
         }
         catch (...)

@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "modules/lgpioWrapper/lgpioWrapper.h"
+#include "common/lgpioWrapper/lgpioWrapper.h"
 #include "fonts.h"
 
 namespace ssd1681
