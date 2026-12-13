@@ -4,12 +4,14 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unistd.h>
 
+#include "common/events.h"
 #include "common/fmt.h"
 #include "common/ioConfig.h"
 #include "common/lgpioWrapper/lgpioWrapper.h"
@@ -19,32 +21,9 @@ namespace pitar
 {
     namespace power
     {
-        struct BatteryState
-        {
-            struct TimeRemaining
-            {
-                int hours;
-                int minutes;
-
-                bool operator==(const TimeRemaining& other) const = default;
-            };
-
-            int charge_level;
-            bool is_charging;
-            std::optional<TimeRemaining> time_rem;
-
-            inline bool operator==(const BatteryState& other) const = default;
-
-            // Checks equality without considering time_rem (for Screens that display the current
-            // charge level without displaying the time remaining)
-            inline bool eq_without_time_rem(const BatteryState& other) const
-            {
-                return charge_level == other.charge_level && is_charging == other.is_charging;
-            }
-        };
-
         namespace detail
         {
+            inline std::mutex power_mtx;
             inline lgpio::I2CDevice max17048;
             inline bool last_power_ok = true;
 
@@ -88,12 +67,14 @@ namespace pitar
             };
         } // namespace detail
 
-        inline std::optional<BatteryState> read_battery_state() noexcept
+        inline std::optional<events::BatteryState> read_battery_state() noexcept
         {
-            std::optional<BatteryState> current_read;
+            std::optional<events::BatteryState> current_read;
 
             try
             {
+                std::lock_guard lock(detail::power_mtx);
+
                 try
                 {
                     if (!detail::max17048.is_open())
@@ -150,7 +131,7 @@ namespace pitar
                     }
 
                     bool is_charging = false;
-                    std::optional<BatteryState::TimeRemaining> time_rem;
+                    std::optional<events::BatteryState::TimeRemaining> time_rem;
 
                     if (crate > 0)
                         is_charging = true;
@@ -169,11 +150,11 @@ namespace pitar
                             hrs_rem += 1.0;
                             mins_rem -= 60.0;
                         }
-                        time_rem = BatteryState::TimeRemaining{static_cast<int>(hrs_rem),
-                                                               static_cast<int>(mins_rem)};
+                        time_rem = events::BatteryState::TimeRemaining{static_cast<int>(hrs_rem),
+                                                                       static_cast<int>(mins_rem)};
                     }
 
-                    current_read = BatteryState{charge_level, is_charging, time_rem};
+                    current_read = events::BatteryState{charge_level, is_charging, time_rem};
                 }
                 catch (...)
                 {
@@ -194,6 +175,11 @@ namespace pitar
             }
 
             return current_read;
+        }
+
+        inline void poll_battery_state() noexcept
+        {
+            events::add_event(events::BatteryStateEvent{read_battery_state()});
         }
 
         inline void init() noexcept

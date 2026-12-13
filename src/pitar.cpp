@@ -1,9 +1,8 @@
-#include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <mutex>
 #include <thread>
+#include <variant>
 
 #include "PiPedalModel.hpp"
 
@@ -13,52 +12,85 @@
 #include "common/ioConfig.h"
 #include "common/logging.h"
 #include "modules/epd.h"
-#include "modules/sensors/gpio.h"
-#include "modules/sensors/power.h"
+#include "modules/sensors.h"
 #include "pitar.h"
 
 namespace pitar
 {
-    static std::atomic<bool> started = false;
-    static std::atomic<bool> teardown = false;
+    static bool started = false;
+    static bool teardown = false;
 
-    static std::mutex worker_mtx;
-    static std::thread& worker_thread = *new std::thread;
+    static std::mutex main_mtx;
+    static std::thread& main_thread = *new std::thread;
     static std::condition_variable& worker_cv = *new std::condition_variable;
 
-    static constexpr auto LOOP_PERIOD = std::chrono::milliseconds{25};
+    static void module_teardown() noexcept
+    {
+        epd::teardown();
+        sensors::teardown();
+    }
 
     static void worker_fn(pipedal::PiPedalModel* pipedal_model,
                           std::recursive_mutex* pipedal_mtx) noexcept
     {
         try
         {
+            sensors::init();
+            epd::init();
+
             for (;;)
             {
-                if (teardown.load())
-                    break;
+                {
+                    std::unique_lock lock(main_mtx);
 
-                auto now = std::chrono::steady_clock::now();
-                auto wake_at = now + LOOP_PERIOD;
+                    worker_cv.wait(lock, [] { return teardown || events::has_events(); });
 
-                gpio::update_channels();
+                    if (teardown)
+                        break;
+                }
 
+                bool update_screen = false;
                 auto events = events::drain_events();
+                for (auto& event : events)
+                {
+                    if (std::holds_alternative<events::ButtonPressedEvent>(event))
+                    {
+                    }
+                    else if (std::holds_alternative<events::PotPositionEvent>(event))
+                    {
+                    }
+                    else if (std::holds_alternative<events::UpdateAvailableEvent>(event))
+                    {
+                    }
+                    else if (std::holds_alternative<events::PedalboardChangedEvent>(event))
+                    {
+                    }
+                    else if (std::holds_alternative<events::PedalValueChangedEvent>(event))
+                    {
+                    }
+                    else if (std::holds_alternative<events::BatteryStateEvent>(event))
+                    {
+                    }
+                }
 
-                std::unique_lock lock(worker_mtx);
-                worker_cv.wait_until(lock, wake_at, [] { return teardown.load(); });
+                if (update_screen)
+                {
+                }
             }
         }
         catch (...)
         {
             logging::error("Main worker thread quit unexpectedly ({})", fmt::ex_what());
-            close(false);
         }
+
+        module_teardown();
     }
 
     void start(pipedal::PiPedalModel& pipedal_model_, std::recursive_mutex& pipedal_mtx_) noexcept
     {
-        if (started.load())
+        std::lock_guard lock(main_mtx);
+
+        if (started)
             return;
 
         config::try_load_config();
@@ -71,51 +103,53 @@ namespace pitar
 
         try
         {
-            worker_thread = std::thread(worker_fn, &pipedal_model_, &pipedal_mtx_);
+            main_thread = std::thread(worker_fn, &pipedal_model_, &pipedal_mtx_);
         }
         catch (...)
         {
             logging::error("Failed to start worker thread ({})", fmt::ex_what());
+            return;
         }
 
-        started.store(true);
+        started = true;
     }
 
     void close(bool join_worker) noexcept
     {
-        bool join_failed = false;
+        std::unique_lock lock(main_mtx);
 
-        teardown.store(true);
+        teardown = true;
 
-        if (join_worker && worker_thread.joinable())
+        if (join_worker && main_thread.joinable())
         {
+            worker_cv.notify_one();
             try
             {
-                worker_cv.notify_one();
-                worker_thread.join();
+                lock.unlock();
+                main_thread.join();
+                lock.lock();
             }
             catch (...)
             {
-                join_failed = true;
+                logging::error("Failed to join worker thread. Aborting PiPedal ({})",
+                               fmt::ex_what());
+                try
+                {
+                    if (!lock.owns_lock())
+                        lock.lock();
+                }
+                catch (...)
+                {
+                }
+                module_teardown();
+                std::abort();
             }
-        }
-
-        epd::teardown();
-        gpio::teardown();
-        power::teardown();
-
-        started.store(false);
-
-        if (join_failed)
-        {
-            logging::error("Failed to join worker thread ({})", fmt::ex_what());
-            std::abort();
         }
     }
 
     void pedalboard_changed() noexcept
     {
-        if (!started.load() || teardown.load())
+        if (!started || teardown)
             return;
 
         events::add_event(events::PedalboardChangedEvent{});
@@ -123,7 +157,7 @@ namespace pitar
 
     void pedal_value_changed() noexcept
     {
-        if (!started.load() || teardown.load())
+        if (!started || teardown)
             return;
 
         events::add_event(events::PedalValueChangedEvent{});
@@ -131,7 +165,7 @@ namespace pitar
 
     void on_update_status_changed(const pipedal::UpdateStatus& pipedal_upgrade_status) noexcept
     {
-        if (!started.load() || teardown.load())
+        if (!started || teardown)
             return;
 
         try

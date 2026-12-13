@@ -2,6 +2,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -14,6 +15,30 @@ namespace pitar
 {
     namespace events
     {
+        struct BatteryState
+        {
+            struct TimeRemaining
+            {
+                int hours;
+                int minutes;
+
+                bool operator==(const TimeRemaining& other) const = default;
+            };
+
+            int charge_level;
+            bool is_charging;
+            std::optional<TimeRemaining> time_rem;
+
+            inline bool operator==(const BatteryState& other) const = default;
+
+            // Checks equality without considering time_rem (for Screens that display the current
+            // charge level without displaying the time remaining)
+            inline bool eq_without_time_rem(const BatteryState& other) const
+            {
+                return charge_level == other.charge_level && is_charging == other.is_charging;
+            }
+        };
+
         enum class EventButton
         {
             Left,
@@ -45,8 +70,14 @@ namespace pitar
         {
         };
 
-        using event_t = std::variant<ButtonPressedEvent, PotPositionEvent, UpdateAvailableEvent,
-                                     PedalboardChangedEvent, PedalValueChangedEvent>;
+        struct BatteryStateEvent
+        {
+            std::optional<BatteryState> bs;
+        };
+
+        using event_t =
+            std::variant<ButtonPressedEvent, PotPositionEvent, UpdateAvailableEvent,
+                         PedalboardChangedEvent, PedalValueChangedEvent, BatteryStateEvent>;
 
         namespace detail
         {
@@ -55,7 +86,7 @@ namespace pitar
             inline std::condition_variable& events_cv = *new std::condition_variable;
         } // namespace detail
 
-        inline bool events_queued()
+        inline bool has_events()
         {
             std::lock_guard lock(detail::events_mtx);
             return detail::queue.size() ? true : false;

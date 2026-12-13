@@ -26,15 +26,15 @@ namespace pitar
         }
 
         template <typename T>
-        std::string val_or_alt(const std::optional<T>& val, std::string_view alt = "unknown")
+        inline std::string val_or_alt(const std::optional<T>& val, std::string_view alt = "unknown")
         {
             if (!val.has_value())
                 return std::string(alt);
             return std::format("{}", val.value());
         }
 
-        inline void str_join(std::string& err_accumulator, std::string_view err,
-                             std::string_view sep = "; ")
+        inline constexpr void str_join(std::string& err_accumulator, std::string_view err,
+                                       std::string_view sep = "; ")
         {
             if (err.empty())
                 // nothing to add to err
@@ -46,7 +46,7 @@ namespace pitar
                 err_accumulator = std::string(err);
         }
 
-        inline std::string str_truncate(std::string_view s, std::size_t max_len)
+        inline constexpr std::string str_truncate(std::string_view s, std::size_t max_len)
         {
             std::string truncated = std::string(s);
 

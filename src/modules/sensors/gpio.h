@@ -425,7 +425,7 @@ namespace pitar
                 GPIOHandler(GPIOHandler&&) = delete;
                 GPIOHandler& operator=(GPIOHandler&&) = delete;
 
-                void update_channels()
+                void poll_channels() noexcept
                 {
                     std::unique_lock lock(gpio_mtx);
 
@@ -486,9 +486,9 @@ namespace pitar
         inline detail::Button& btn_right = detail::gpio_handler.buttons[2];
         inline detail::Potentiometer& pot_input = detail::gpio_handler.potentiometers[0];
 
-        inline void update_channels()
+        inline void poll_channels() noexcept
         {
-            detail::gpio_handler.update_channels();
+            detail::gpio_handler.poll_channels();
         }
 
         inline void reset_channels()
