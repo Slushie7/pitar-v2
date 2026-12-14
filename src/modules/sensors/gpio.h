@@ -70,6 +70,11 @@ namespace pitar
                 }
                 virtual ~AnalogChannel() = default;
 
+                AnalogChannel(const AnalogChannel&) = delete;
+                AnalogChannel& operator=(const AnalogChannel&) = delete;
+                AnalogChannel(AnalogChannel&&) = delete;
+                AnalogChannel& operator=(AnalogChannel&&) = delete;
+
                 void enable()
                 {
                     std::lock_guard lock(gpio_mtx);
@@ -212,15 +217,15 @@ namespace pitar
                     return ButtonState{enabled, pressed, duration_pressed};
                 }
 
-                void abort_isr_event(std::vector<events::event_t>* local_queue = nullptr) noexcept
+                events::EventButton get_event_button() const noexcept
+                {
+                    return event_button;
+                }
+
+                void abort_isr_event() noexcept
                 {
                     std::lock_guard lock(gpio_mtx);
-
                     isr_triggered = true;
-
-                    events::remove_events_of_type<events::ButtonPressedEvent>(
-                        local_queue,
-                        [this](const Button& e) { return e.event_button == event_button; });
                 }
 
             protected:
@@ -329,14 +334,16 @@ namespace pitar
                 };
 
             private:
+                events::EventPot event_pot;
                 Trigger trigger = Trigger::OnChange;
                 std::optional<double> position;  // range [0.0, 1.0]
                 std::optional<double> last_read; // range [0.0, 1.0]
                 int consec_same_reads = 0;
 
             public:
-                Potentiometer(const std::string& name_, std::uint8_t mcp_ch_, Trigger trigger_)
-                    : AnalogChannel(name_, mcp_ch_), trigger(trigger_)
+                Potentiometer(const std::string& name_, std::uint8_t mcp_ch_,
+                              events::EventPot event_pot_, Trigger trigger_)
+                    : AnalogChannel(name_, mcp_ch_), event_pot(event_pot_), trigger(trigger_)
                 {
                 }
 
@@ -353,6 +360,11 @@ namespace pitar
                 PotState get_state() const noexcept
                 {
                     return PotState{enabled, position};
+                }
+
+                events::EventPot get_event_pot() const noexcept
+                {
+                    return event_pot;
                 }
 
             protected:
@@ -380,7 +392,8 @@ namespace pitar
                                 if (trigger == Trigger::OnRead ||
                                     (trigger == Trigger::OnChange && position != current_value))
                                 {
-                                    events::add_event(events::PotPositionEvent(position.value()));
+                                    events::add_event(
+                                        events::PotPositionEvent(event_pot, position.value()));
                                 }
                                 position = current_value;
                                 // clamp to prevent overflow
@@ -415,9 +428,19 @@ namespace pitar
                 std::array<Button, 3> buttons;
                 std::array<Potentiometer, 1> potentiometers;
 
-                GPIOHandler(std::array<Button, 3> buttons_,
-                            std::array<Potentiometer, 1> potentiometers_)
-                    : buttons(buttons_), potentiometers(potentiometers_) {};
+                GPIOHandler()
+                    : buttons({
+                          {"btn_left", io_config::BTN_LEFT_CH, events::EventButton::Left,
+                           Button::Trigger::OnRelease},
+                          {"btn_mode", io_config::BTN_MODE_CH, events::EventButton::Mode,
+                           Button::Trigger::OnRelease},
+                          {"btn_right", io_config::BTN_RIGHT_CH, events::EventButton::Right,
+                           Button::Trigger::OnRelease},
+                      }),
+                      potentiometers({
+                          {"pot_input", io_config::POT_INPUT_CH, events::EventPot::Input,
+                           Potentiometer::Trigger::OnChange},
+                      }) {};
                 ~GPIOHandler() = default;
 
                 GPIOHandler(const GPIOHandler&) = delete;
@@ -467,18 +490,7 @@ namespace pitar
             };
 
             // GPIO handler for Pitar's GPIO (needed to call protected AnalogChannel::update_state)
-            inline GPIOHandler gpio_handler{
-                std::to_array<Button>({
-                    {"button_left", io_config::BTN_LEFT_CH, events::EventButton::Left,
-                     Button::Trigger::OnRelease},
-                    {"button_mode", io_config::BTN_MODE_CH, events::EventButton::Mode,
-                     Button::Trigger::OnRelease},
-                    {"button_right", io_config::BTN_RIGHT_CH, events::EventButton::Right,
-                     Button::Trigger::OnRelease},
-                }),
-                std::to_array<Potentiometer>({
-                    {"pot_input", io_config::POT_INPUT_CH, Potentiometer::Trigger::OnChange},
-                })};
+            inline GPIOHandler gpio_handler;
         } // namespace detail
 
         inline detail::Button& btn_left = detail::gpio_handler.buttons[0];

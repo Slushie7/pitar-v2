@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <chrono>
+#include <concepts>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -52,8 +54,14 @@ namespace pitar
             std::chrono::milliseconds duration_pressed;
         };
 
+        enum class EventPot
+        {
+            Input,
+        };
+
         struct PotPositionEvent
         {
+            EventPot pot;
             double position;
         };
 
@@ -75,30 +83,32 @@ namespace pitar
             std::optional<BatteryState> bs;
         };
 
-        using event_t =
-            std::variant<ButtonPressedEvent, PotPositionEvent, UpdateAvailableEvent,
-                         PedalboardChangedEvent, PedalValueChangedEvent, BatteryStateEvent>;
-
-        namespace detail
+        struct NullEvent
         {
-            inline std::mutex events_mtx;
-            inline std::vector<event_t> queue;
-            inline std::condition_variable& events_cv = *new std::condition_variable;
-        } // namespace detail
+        };
+
+        using event_t = std::variant<ButtonPressedEvent, PotPositionEvent, UpdateAvailableEvent,
+                                     PedalboardChangedEvent, PedalValueChangedEvent,
+                                     BatteryStateEvent, NullEvent>;
+
+        inline std::mutex events_mtx;
+        inline std::condition_variable& events_cv = *new std::condition_variable;
+        inline std::vector<event_t> events_queue;
 
         inline bool has_events()
         {
-            std::lock_guard lock(detail::events_mtx);
-            return detail::queue.size() ? true : false;
+            return events_queue.size() ? true : false;
         }
 
         inline void add_event(event_t event) noexcept
         {
             try
             {
-                std::lock_guard lock(detail::events_mtx);
-                detail::queue.push_back(std::move(event));
-                detail::events_cv.notify_one();
+                {
+                    std::lock_guard lock(events_mtx);
+                    events_queue.push_back(std::move(event));
+                }
+                events_cv.notify_one();
             }
             catch (...)
             {
@@ -106,30 +116,24 @@ namespace pitar
             }
         }
 
-        inline std::vector<event_t> drain_events()
-        {
-            std::vector<event_t> events;
-            std::lock_guard lock(detail::events_mtx);
-            events.swap(detail::queue);
-            return events;
-        }
-
         template <typename T>
-        inline void remove_events_of_type(std::vector<event_t>* local_queue = nullptr,
-                                          auto pred = nullptr) noexcept
+        inline void nullify_events(std::vector<event_t>* local_queue = nullptr,
+                                   std::predicate<const T&> auto pred = nullptr) noexcept
         {
             try
             {
-                std::lock_guard lock(detail::events_mtx);
+                std::lock_guard lock(events_mtx);
 
-                auto erase_pred = [&pred](const event_t& e) {
+                auto replace_pred = [&pred](const event_t& e) {
                     return std::holds_alternative<T>(e) && (!pred || pred(std::get<T>(e)));
                 };
 
-                std::erase_if(detail::queue, erase_pred);
+                std::replace_if(events_queue.begin(), events_queue.end(), replace_pred,
+                                NullEvent{});
 
                 if (local_queue)
-                    std::erase_if(*local_queue, erase_pred);
+                    std::replace_if(local_queue->begin(), local_queue->end(), replace_pred,
+                                    NullEvent{});
             }
             catch (...)
             {
