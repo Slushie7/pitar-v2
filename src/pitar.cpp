@@ -2,7 +2,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -19,11 +21,12 @@
 #include "modules/epd.h"
 #include "modules/sensors.h"
 #include "modules/sensors/gpio.h"
-#include "modules/sensors/power.h"
 #include "pitar.h"
 
 namespace pitar
 {
+    using clock = std::chrono::steady_clock;
+
     static std::atomic<bool> started_flag = false;
     static std::atomic<bool> teardown_flag = false;
 
@@ -39,8 +42,8 @@ namespace pitar
     // Worker Loop State
     //============================
 
-    pipedal::PiPedalModel* pipedal_model;
-    std::recursive_mutex* pipedal_mtx;
+    static pipedal::PiPedalModel* pipedal_model;
+    static std::recursive_mutex* pipedal_mtx;
 
     enum class Mode
     {
@@ -49,16 +52,17 @@ namespace pitar
         NoiseGate,
         COUNT
     };
-    constexpr int NUM_USER_MODES = static_cast<int>(Mode::COUNT); // Number of user-selectable modes
+    constexpr static int NUM_USER_MODES =
+        static_cast<int>(Mode::COUNT); // Number of user-selectable modes
 
     // state variables for worker loop
+    static auto worker_now = clock::now();
     static auto current_mode = Mode::PresetsTelemetry;
     static bool update_screen = false;
     // overrides config::enable_low_bat_shutdown
     static bool low_bat_shutdown_disabled = false;
     static std::optional<events::BatteryState> battery_state;
 
-    using clock = std::chrono::steady_clock;
     namespace timers
     {
         // time to commit the previewed input volume value
@@ -82,7 +86,7 @@ namespace pitar
     static const std::string_view LOW_BAT_SHUTDOWN_FAILED = "Low-Battery Shutdown Failed!";
     static const std::string_view LOW_BAT_SHUTDOWN_DISABLED = "Auto Low-Battery Shutdown Disabled";
 
-    constexpr int MAX_PRESET_LEN = 20; // max number of chars to render from a preset's name
+    static constexpr int MAX_PRESET_LEN = 20; // max number of chars to render from a preset's name
 
     struct AnalogRange
     {
@@ -112,7 +116,9 @@ namespace pitar
         struct PiPedalNoiseGate
         {
             int64_t instance_id = 0;
-            float threshold_db = RANGE_NOISE_GATE.TRUE_MAX;
+            float threshold_db = 0.0f;
+            std::size_t pbi_idx = std::numeric_limits<std::size_t>::max();
+            std::size_t cv_idx = std::numeric_limits<std::size_t>::max();
 
             explicit operator bool() const
             {
@@ -121,7 +127,8 @@ namespace pitar
 
             bool operator==(const PiPedalNoiseGate& other) const
             {
-                return instance_id == other.instance_id && threshold_db == other.threshold_db;
+                return instance_id == other.instance_id && threshold_db == other.threshold_db &&
+                       pbi_idx == other.pbi_idx && cv_idx == other.cv_idx;
             }
 
             bool exists() const
@@ -132,7 +139,7 @@ namespace pitar
 
         static std::string preset_name = "";
         static float input_volume_db = 0.0f;
-        static PiPedalNoiseGate noise_gate;
+        static PiPedalNoiseGate noise_gate{};
 
     } // namespace pipedal_cache
 
@@ -150,7 +157,7 @@ namespace pitar
 
         static std::optional<Commit> input_volume; // previewed (uncommitted) value
         static std::optional<Commit> ng_threshold; // previewed (uncommitted) value
-        std::atomic<unsigned int> commit_generation{0};
+        static std::atomic<unsigned int> commit_generation{0};
     } // namespace pending
 
     //============================
@@ -237,15 +244,47 @@ namespace pitar
     // the first enabled TooB Noise Gate in the pedalboard and its threshold, if any
     static pipedal_cache::PiPedalNoiseGate find_noise_gate(pipedal::Pedalboard& pb)
     {
-        for (const auto& pbi : pb.GetAllPlugins())
-        {
-            if (!pbi->isEnabled() || pbi->pluginName() != "TooB Noise Gate")
-                continue;
+        constexpr std::string_view ng_plugin_name = "TooB Noise Gate";
+        constexpr std::string_view ng_cv_key = "threshold";
 
-            for (const auto& cv : pbi->controlValues())
-                if (cv.key() == "threshold")
-                    return pipedal_cache::PiPedalNoiseGate{pbi->instanceId(), cv.value()};
+        const auto& pb_items = pb.GetAllPlugins();
+
+        // fast path: check if the cached noise gate is still valid
+        const auto& cached = pipedal_cache::noise_gate;
+        if (cached.exists() && cached.pbi_idx < pb_items.size())
+        {
+            const auto& pbi = pb_items[cached.pbi_idx];
+            if (pbi->isEnabled() && pbi->pluginName() == ng_plugin_name)
+            {
+                const auto& values = pbi->controlValues();
+                if (cached.cv_idx < values.size())
+                {
+                    const auto& cv = values[cached.cv_idx];
+                    if (cv.key() == ng_cv_key)
+                        return pipedal_cache::PiPedalNoiseGate{pbi->instanceId(), cv.value(),
+                                                               cached.pbi_idx, cached.cv_idx};
+                }
+            }
         }
+
+        // scan all plugins in the pedalboard until a noise gate is found
+        for (std::size_t pbi_idx = 0; pbi_idx < pb_items.size(); ++pbi_idx)
+        {
+            const auto& pbi = pb_items[pbi_idx];
+            if (pbi->isEnabled() && pbi->pluginName() == ng_plugin_name)
+            {
+                const auto& values = pbi->controlValues();
+                for (std::size_t cv_idx = 0; cv_idx < values.size(); ++cv_idx)
+                {
+                    const auto& cv = values[cv_idx];
+                    if (cv.key() == ng_cv_key)
+                        return pipedal_cache::PiPedalNoiseGate{pbi->instanceId(), cv.value(),
+                                                               pbi_idx, cv_idx};
+                }
+            }
+        }
+
+        // no noise gate found - return the default (null) PiPedalNoiseGate
         return pipedal_cache::PiPedalNoiseGate{};
     }
 
@@ -256,8 +295,11 @@ namespace pitar
     {
         try
         {
-            std::lock_guard lock(*pipedal_mtx);
-            pipedal_action();
+            {
+                std::lock_guard lock(*pipedal_mtx);
+                pipedal_action();
+            }
+            update_screen = true;
         }
         catch (...)
         {
@@ -267,7 +309,7 @@ namespace pitar
         if (set_commit_timer)
         {
             pending_var = pending::Commit{value_db, ++pending::commit_generation};
-            timer = clock::now() + COMMIT_DELAY;
+            timer = worker_now + COMMIT_DELAY;
         }
     }
 
@@ -304,6 +346,8 @@ namespace pitar
             {
                 std::lock_guard lock(*pipedal_mtx);
                 pipedal_action();
+                // note: unlike try_do_preview, don't set update_screen here - PiPedal will call
+                // into Pitar via on_pedal_value_changed after the new value has been applied
             }
             catch (...)
             {
@@ -311,68 +355,65 @@ namespace pitar
             }
         }
 
-        pending_var.reset();
         timer.reset();
     }
 
-    static void pedal_or_pedalboard_changed(bool invalidate_pitar)
+    static void pedal_or_pedalboard_changed(bool resync)
     {
-        std::string new_preset_name;
-        float new_input_volume_db = 0.0f;
-        pipedal_cache::PiPedalNoiseGate new_noise_gate{};
-
         try
         {
             std::lock_guard lock(*pipedal_mtx);
 
+            // read the new values from the pedalboard
             auto& pb = pipedal_model->GetPedalboard();
-            new_preset_name = pb.name();
-            new_input_volume_db = pb.input_volume_db();
-            new_noise_gate = find_noise_gate(pb);
+            auto new_preset_name = pb.name();
+            auto new_input_volume_db = pb.input_volume_db();
+            auto new_noise_gate = find_noise_gate(pb);
+
+            // if a new pedal value came from outside of Pitar, make sure PiPedal's audio host is
+            // resynced to match the new pedalboard state (a previewed value from Pitar may have
+            // caused a mismatch)
+            auto current_commit_gen = pending::commit_generation.load();
+            auto check_pending_agrees = [&resync, &current_commit_gen](
+                                            std::optional<pending::Commit>& pending,
+                                            float new_value) {
+                if (!resync && pending.has_value())
+                    if (pending->generation != current_commit_gen || pending->value_db != new_value)
+                        resync = true;
+            };
+            check_pending_agrees(pending::input_volume, new_input_volume_db);
+            check_pending_agrees(pending::ng_threshold, new_noise_gate.threshold_db);
+
+            // invalidate any pending pedal value commits
+            cancel_pending_commits();
+
+            bool preset_name_changed = pipedal_cache::preset_name != new_preset_name;
+            bool input_volume_changed = pipedal_cache::input_volume_db != new_input_volume_db;
+            bool noise_gate_changed = pipedal_cache::noise_gate != new_noise_gate;
+
+            // cache the new values
+            pipedal_cache::preset_name = new_preset_name;
+            pipedal_cache::input_volume_db = new_input_volume_db;
+            pipedal_cache::noise_gate = new_noise_gate;
+
+            if (resync)
+            {
+                // resync PiPedal's audio host to wipe out Pitar's previewed pedal values
+                preview_input_vol(pipedal_cache::input_volume_db, false);
+                preview_noise_gate(pipedal_cache::noise_gate.threshold_db, false);
+            }
+
+            if ((current_mode == Mode::PresetsTelemetry && preset_name_changed) ||
+                (current_mode == Mode::InputGain || input_volume_changed) ||
+                (current_mode == Mode::NoiseGate && noise_gate_changed))
+            {
+                // set the flag so the worker will update the EPD before completing its iteration
+                update_screen = true;
+            }
         }
         catch (...)
         {
             logging::error("Failed to read PiPedal's current pedalboard ({})", fmt::ex_what());
-            return;
-        }
-
-        // if a new pedal value came from outside of Pitar, make sure Pitar's pending pedal value
-        // commits are canceled and PiPedal's audio host is resynced if needed
-        auto current_commit_gen = pending::commit_generation.load();
-        auto check_pending_valid = [&invalidate_pitar, &current_commit_gen](
-                                       std::optional<pending::Commit>& pending, float new_value) {
-            if (!invalidate_pitar && pending.has_value())
-                if (pending->generation != current_commit_gen || pending->value_db != new_value)
-                    invalidate_pitar = true;
-        };
-        check_pending_valid(pending::input_volume, new_input_volume_db);
-        check_pending_valid(pending::ng_threshold, new_noise_gate.threshold_db);
-
-        bool preset_name_changed = pipedal_cache::preset_name != new_preset_name;
-        bool input_volume_changed = pipedal_cache::input_volume_db != new_input_volume_db;
-        bool noise_gate_changed = pipedal_cache::noise_gate != new_noise_gate;
-
-        // cache the new values
-        pipedal_cache::preset_name = new_preset_name;
-        pipedal_cache::input_volume_db = new_input_volume_db;
-        pipedal_cache::noise_gate = new_noise_gate;
-
-        if (invalidate_pitar)
-        {
-            // invalidate any pending pedal value changes
-            cancel_pending_commits();
-
-            // resync PiPedal's audio host to wipe out Pitar's previewed pedal values
-            preview_input_vol(pipedal_cache::input_volume_db, false);
-            preview_noise_gate(pipedal_cache::noise_gate.threshold_db, false);
-        }
-
-        if ((current_mode == Mode::PresetsTelemetry && preset_name_changed) ||
-            (current_mode == Mode::InputGain || input_volume_changed) ||
-            (current_mode == Mode::NoiseGate && noise_gate_changed))
-        {
-            // set the flag so the worker will update the EPD before completing its iteration
-            update_screen = true;
         }
     }
 
@@ -536,7 +577,7 @@ namespace pitar
     static void do_commit_noise_gate() noexcept
     {
         if (!pipedal_cache::noise_gate.exists())
-            return;
+            return cancel_pending_commits();
 
         try_do_commit(
             pending::ng_threshold,
@@ -546,6 +587,26 @@ namespace pitar
             },
             "SetControl", timers::commit_noise_gate_at);
     }
+
+    static void do_shutdown_pending_wake() noexcept
+    {
+        update_screen = true;
+        timers::shutdown_pending_wake_at.value() += SHUTDOWN_LOOP_PERIOD;
+    }
+
+    static void do_shutdown_initiate() noexcept
+    {
+        timers::shutdown_initiate_at.reset();
+    }
+
+    static void do_shutdown_abandon() noexcept
+    {
+        timers::shutdown_abandon_at.reset();
+    }
+
+    //==============================
+    // Main Worker Function
+    //==============================
 
     static void worker_fn() noexcept
     {
@@ -572,7 +633,7 @@ namespace pitar
                     current_batch.swap(events_queue);
                 }
 
-                auto now = clock::now();
+                worker_now = clock::now();
                 update_screen = false;
 
                 // events
@@ -596,7 +657,7 @@ namespace pitar
                 // timers
 
 #define HANDLE_TIMER(timer)                                                                        \
-    if (timers::timer##_at.has_value() && timers::timer##_at.value() <= now)                       \
+    if (timers::timer##_at.has_value() && timers::timer##_at.value() <= worker_now)                \
         do_##timer();
 
                 HANDLE_TIMER(commit_volume);
