@@ -67,7 +67,7 @@ namespace pitar
 
         struct UpdateAvailableEvent
         {
-            std::string version;
+            std::string version_string;
         };
 
         struct PedalboardChangedEvent

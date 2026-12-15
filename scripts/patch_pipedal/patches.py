@@ -58,14 +58,12 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         with BlockExtractor(file, 'PiPedalModel::~PiPedalModel()') as destruct:
             destruct.add_to_start('pitar::close();\n')
 
-        # patch PiPedalModel::SetPresetChanged
+        # patch PiPedalModel::FirePresetChanged
         # this method fires when a ControlValue changes, a PedalboardItem is enabled/disabled, etc
-        with BlockExtractor(
-            file, 'void PiPedalModel::SetPresetChanged(int64_t clientId, bool value, bool changeSnapshotSelect)'
-        ) as spc:
-            spc.prepend_code(
-                'if (value != this->hasPresetChanged)',
-                '\npitar::pedal_value_changed();\n',  #'\npitar::on_pedalboard_changed(false);\n',
+        with BlockExtractor(file, 'void PiPedalModel::FirePresetChanged(bool changed)') as fpc:
+            fpc.prepend_code(
+                'for (auto &subscriber : subscribers)',
+                'pitar::on_pedal_value_changed();',
             )
 
         # patch PiPedalModel::FirePedalboardChanged
@@ -73,11 +71,10 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         # fires on LoadPreset, OpenBank, preset name changes, pedalboard split, snapshot changed, UpdateCurrentPedalboard, etc
         with BlockExtractor(
             file, 'void PiPedalModel::FirePedalboardChanged(int64_t clientId, bool loadAudioThread)'
-        ) as fpc:
-            fpc.append_code(
-                re.escape('subscriber->OnPedalboardChanged(clientId, this->pedalboard);') + r'\s*}',
-                'pitar::pedalboard_changed();',  #'pitar::on_pedalboard_changed(true);',
-                find_mode='re',
+        ) as fpbc:
+            fpbc.prepend_code(
+                'for (auto &subscriber : subscribers)',
+                'pitar::on_pedalboard_changed();',
             )
 
         # patch PiPedalModel::OnUpdateStatusChanged
