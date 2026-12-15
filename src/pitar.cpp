@@ -108,17 +108,17 @@ namespace pitar
     {
         struct PiPedalNoiseGate
         {
-            int64_t pedal_item_id = 0;
+            int64_t instance_id = 0;
             float threshold_db = RANGE_NOISE_GATE.TRUE_MAX;
 
             explicit operator bool() const
             {
-                return pedal_item_id != 0;
+                return instance_id != 0;
             }
 
             bool operator==(const PiPedalNoiseGate& other) const
             {
-                return pedal_item_id == other.pedal_item_id && threshold_db == other.threshold_db;
+                return instance_id == other.instance_id && threshold_db == other.threshold_db;
             }
 
             bool exists() const
@@ -139,21 +139,14 @@ namespace pitar
 
     namespace pending
     {
-        struct VolumeCommit
+        struct Commit
         {
             float value_db;
             unsigned int generation;
         };
 
-        struct NoiseGateCommit
-        {
-            int64_t pedal_item_id;
-            float threshold_db;
-            unsigned int generation;
-        };
-
-        static std::optional<VolumeCommit> input_volume;    // previewed (uncommitted) value
-        static std::optional<NoiseGateCommit> ng_threshold; // previewed (uncommitted) value
+        static std::optional<Commit> input_volume; // previewed (uncommitted) value
+        static std::optional<Commit> ng_threshold; // previewed (uncommitted) value
         std::atomic<unsigned int> commit_generation{0};
     } // namespace pending
 
@@ -177,7 +170,7 @@ namespace pitar
         return next_tp;
     };
 
-    static bool controls_disabled()
+    static bool controls_disabled() noexcept
     {
         // returns true if a shutdown is pending or a shutdown was initiated
         return timers::shutdown_pending_wake_at.has_value() ||
@@ -195,7 +188,7 @@ namespace pitar
     }
 
     // Checks whether conditions for a low-battery shutdown are present
-    static bool is_charge_low(const int battery_charge)
+    static bool is_charge_low(const int battery_charge) noexcept
     {
         return battery_charge <= pitar::config::get_low_bat_shutdown_threshold();
     }
@@ -221,42 +214,43 @@ namespace pitar
         return pipedal_cache::PiPedalNoiseGate{};
     }
 
-    static void preview_input_vol(float vol_value_db)
+    static void try_do_preview(float value_db, auto pipedal_action, std::string_view action_fn_name,
+                               std::optional<pending::Commit>& pending_var,
+                               std::optional<clock::time_point>& timer) noexcept
     {
         try
         {
             std::lock_guard lock(*pipedal_mtx);
-            pipedal_model->PreviewInputVolume(vol_value_db);
+            pipedal_action();
         }
         catch (...)
         {
-            logging::error("Call to PreviewInputVolume failed ({})", fmt::ex_what());
+            logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
         }
 
-        pending::input_volume = pending::VolumeCommit{vol_value_db, ++pending::commit_generation};
-        timers::commit_volume_at = clock::now() + COMMIT_DELAY;
+        pending_var = pending::Commit{value_db, ++pending::commit_generation};
+        timer = clock::now() + COMMIT_DELAY;
     }
 
-    static void preview_noise_gate(float gate_threshold_db)
+    static void preview_input_vol(float vol_value_db) noexcept
+    {
+        try_do_preview(
+            vol_value_db, [&vol_value_db] { pipedal_model->PreviewInputVolume(vol_value_db); },
+            "PreviewInputVolume", pending::input_volume, timers::commit_volume_at);
+    }
+
+    static void preview_noise_gate(float gate_threshold_db) noexcept
     {
         if (!pipedal_cache::noise_gate.exists())
             return;
 
-        try
-        {
-            std::lock_guard lock(*pipedal_mtx);
-            pipedal_model->PreviewControl(-1, pipedal_cache::noise_gate.pedal_item_id, "threshold",
-                                          gate_threshold_db);
-        }
-        catch (...)
-        {
-            logging::error("Call to PreviewControl failed ({})", fmt::ex_what());
-        }
-
-        pending::ng_threshold =
-            pending::NoiseGateCommit{pipedal_cache::noise_gate.pedal_item_id, gate_threshold_db,
-                                     ++pending::commit_generation};
-        timers::commit_noise_gate_at = clock::now() + COMMIT_DELAY;
+        try_do_preview(
+            gate_threshold_db,
+            [&gate_threshold_db] {
+                pipedal_model->PreviewControl(-1, pipedal_cache::noise_gate.instance_id,
+                                              "threshold", gate_threshold_db);
+            },
+            "PreviewControl", pending::ng_threshold, timers::commit_noise_gate_at);
     }
 
     // Event handlers
@@ -265,6 +259,7 @@ namespace pitar
 
     static void handle_btn_event(const ButtonPressedEvent& e, std::vector<event_t>& current_batch)
     {
+        // check for left+right button low bat shutdown override
         if ((e.button == EventButton::Left && gpio::btn_right.is_pressed()) ||
             (e.button == EventButton::Right && gpio::btn_left.is_pressed()))
         {
@@ -294,55 +289,58 @@ namespace pitar
             if (current_mode == Mode::PresetsTelemetry)
             {
                 // change the current preset
-                void (*pipedal_action)();
-                std::string_view dir_str;
-                if (e.button == EventButton::Left)
-                {
-                    pipedal_action = [] { pipedal_model->PreviousPreset(); };
-                    dir_str = "previous";
-                }
-                else
-                {
-                    pipedal_action = [] { pipedal_model->NextPreset(); };
-                    dir_str = "next";
-                }
+                auto change_preset = [&](std::string_view dir_str, auto pipedal_action) {
+                    try
+                    {
+                        std::lock_guard lock(*pipedal_mtx);
+                        pipedal_action();
+                    }
+                    catch (...)
+                    {
+                        logging::error("Failed to change to {} PiPedal preset ({})", dir_str,
+                                       fmt::ex_what());
+                    }
+                };
 
-                try
-                {
-                    std::lock_guard lock(*pipedal_mtx);
-                    pipedal_action();
-                }
-                catch (...)
-                {
-                    logging::error("Failed to change to {} PiPedal preset ({})", dir_str,
-                                   fmt::ex_what());
-                }
+                if (e.button == EventButton::Left)
+                    change_preset("previous", [] { pipedal_model->PreviousPreset(); });
+                else
+                    change_preset("next", [] { pipedal_model->NextPreset(); });
             }
             else
             {
-                // nudge
+                // nudge the current pedal value
                 auto nudge_by = e.button == EventButton::Left ? -0.1f : 0.1f;
+
+                auto do_nudge = [&nudge_by](float initial_val,
+                                            std::optional<pending::Commit>& pending_commit,
+                                            const AnalogRange& val_range, auto preview_fn) {
+                    // get the value to nudge
+                    if (pending_commit.has_value() &&
+                        pending_commit->generation == pending::commit_generation.load())
+                    {
+                        initial_val = pending_commit->value_db;
+                    }
+                    // nudge and clamp to value's min/max range
+                    const float nudged =
+                        std::clamp(initial_val + nudge_by, val_range.TRUE_MIN, val_range.TRUE_MAX);
+                    // preview the new value and start its commit timer
+                    preview_fn(nudged);
+                };
 
                 if (current_mode == Mode::InputGain)
                 {
-                    const float vol_db = pending::input_volume.has_value()
-                                             ? pending::input_volume->value_db
-                                             : pipedal_cache::input_volume_db;
-                    const float nudged_vol_db = std::clamp(
-                        vol_db + nudge_by, RANGE_INPUT_VOL.TRUE_MIN, RANGE_INPUT_VOL.TRUE_MAX);
-                    preview_input_vol(nudged_vol_db);
+                    do_nudge(pipedal_cache::input_volume_db, pending::input_volume, RANGE_INPUT_VOL,
+                             preview_input_vol);
                 }
                 else if (current_mode == Mode::NoiseGate)
                 {
-                    const std::optional<float> ng_threshold =
-                        pending::ng_threshold.has_value() ? pending::ng_threshold->threshold_db
-                                                          : pipedal_cache::noise_gate.threshold_db;
-                    if (!ng_threshold.has_value())
+                    if (!pipedal_cache::noise_gate.exists())
+                        // pedalboard lacks a noise gate plugin
                         return;
-                    const float nudged_ng =
-                        std::clamp(ng_threshold.value() + nudge_by, RANGE_NOISE_GATE.TRUE_MIN,
-                                   RANGE_NOISE_GATE.TRUE_MAX);
-                    preview_noise_gate(nudged_ng);
+
+                    do_nudge(pipedal_cache::noise_gate.threshold_db, pending::ng_threshold,
+                             RANGE_NOISE_GATE, preview_noise_gate);
                 }
             }
         }
@@ -407,44 +405,46 @@ namespace pitar
 
     // timer handlers
 
-    static void do_commit_volume() noexcept
+    static void try_do_commit(std::optional<pending::Commit>& pending_var, auto pipedal_action,
+                              std::string_view action_fn_name,
+                              std::optional<clock::time_point>& timer) noexcept
     {
-        if (!pending::input_volume.has_value() &&
-            pending::input_volume->generation == pending::commit_generation.load())
+        if (pending_var.has_value() && pending_var->generation == pending::commit_generation.load())
         {
             try
             {
                 std::lock_guard lock(*pipedal_mtx);
-                pipedal_model->SetInputVolume(pending::input_volume->value_db);
+                pipedal_action();
             }
             catch (...)
             {
-                logging::error("Call to SetInputVolume failed ({})", fmt::ex_what());
+                logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
             }
         }
 
-        timers::commit_volume_at.reset();
+        timer.reset();
+    }
+
+    static void do_commit_volume() noexcept
+    {
+        try_do_commit(
+            pending::input_volume,
+            [] { pipedal_model->SetInputVolume(pending::input_volume->value_db); },
+            "SetInputVolume", timers::commit_volume_at);
     }
 
     static void do_commit_noise_gate() noexcept
     {
+        if (!pipedal_cache::noise_gate.exists())
+            return;
 
-        if (!pending::ng_threshold.has_value() &&
-            pending::ng_threshold->generation == pending::commit_generation.load())
-        {
-            try
-            {
-                std::lock_guard lock(*pipedal_mtx);
-                pipedal_model->SetControl(-1, pending::ng_threshold->pedal_item_id, "threshold",
-                                          pending::ng_threshold->threshold_db);
-            }
-            catch (...)
-            {
-                logging::error("Call to SetControl failed ({})", fmt::ex_what());
-            }
-        }
-
-        timers::commit_noise_gate_at.reset();
+        try_do_commit(
+            pending::ng_threshold,
+            [] {
+                pipedal_model->SetControl(-1, pipedal_cache::noise_gate.instance_id, "threshold",
+                                          pending::ng_threshold->value_db);
+            },
+            "SetControl", timers::commit_noise_gate_at);
     }
 
     static void worker_fn() noexcept
