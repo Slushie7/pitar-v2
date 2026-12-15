@@ -80,7 +80,7 @@ namespace pitar
 
         struct BatteryStateEvent
         {
-            std::optional<BatteryState> bs;
+            std::optional<BatteryState> battery_state;
         };
 
         struct NullEvent

@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <mutex>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
 #include <variant>
@@ -50,10 +51,12 @@ namespace pitar
     };
     constexpr int NUM_USER_MODES = static_cast<int>(Mode::COUNT); // Number of user-selectable modes
 
+    // state variables for worker loop
     static auto current_mode = Mode::PresetsTelemetry;
     static bool update_screen = false;
     // overrides config::enable_low_bat_shutdown
     static bool low_bat_shutdown_disabled = false;
+    static std::optional<events::BatteryState> battery_state;
 
     using clock = std::chrono::steady_clock;
     namespace timers
@@ -69,6 +72,17 @@ namespace pitar
         // if shutdown was initiated and this time elapses, abandon the shutdown request
         static std::optional<clock::time_point> shutdown_abandon_at = std::nullopt;
     } // namespace timers
+
+    static constexpr auto LONG_PRESS = std::chrono::milliseconds(1000);
+    static constexpr auto COMMIT_DELAY = std::chrono::milliseconds(500);
+    static constexpr auto SHUTDOWN_LOOP_PERIOD = std::chrono::seconds(15);
+    static constexpr auto BAT_READ_PERIOD = std::chrono::seconds(15);
+    static constexpr auto SHUTDOWN_ABANDON_PERIOD = std::chrono::seconds(30);
+
+    static const std::string_view LOW_BAT_SHUTDOWN_FAILED = "Low-Battery Shutdown Failed!";
+    static const std::string_view LOW_BAT_SHUTDOWN_DISABLED = "Auto Low-Battery Shutdown Disabled";
+
+    constexpr int MAX_PRESET_LEN = 20; // max number of chars to render from a preset's name
 
     struct AnalogRange
     {
@@ -88,17 +102,6 @@ namespace pitar
     };
     static constexpr auto RANGE_INPUT_VOL = AnalogRange{-30.0f, 30.0f, -60.0f};
     static constexpr auto RANGE_NOISE_GATE = AnalogRange{-120.0f, 0.0f};
-
-    static constexpr auto LONG_PRESS = std::chrono::milliseconds(1000);
-    static constexpr auto COMMIT_DELAY = std::chrono::milliseconds(500);
-    static constexpr auto SHUTDOWN_LOOP_PERIOD = std::chrono::seconds(15);
-    static constexpr auto BAT_READ_PERIOD = std::chrono::seconds(15);
-    static constexpr auto SHUTDOWN_ABANDON_PERIOD = std::chrono::seconds(30);
-
-    static const std::string_view LOW_BAT_SHUTDOWN_FAILED = "Low-Battery Shutdown Failed!";
-    static const std::string_view LOW_BAT_SHUTDOWN_DISABLED = "Auto Low-Battery Shutdown Disabled";
-
-    constexpr int MAX_PRESET_LEN = 20; // max number of chars to render from a preset's name
 
     //==============================
     // Cached PiPedal Data
@@ -141,8 +144,8 @@ namespace pitar
     {
         struct Commit
         {
-            float value_db;
-            unsigned int generation;
+            float value_db = 0.0f;
+            unsigned int generation = 0;
         };
 
         static std::optional<Commit> input_volume; // previewed (uncommitted) value
@@ -177,6 +180,12 @@ namespace pitar
                timers::shutdown_abandon_at.has_value();
     }
 
+    // Checks whether conditions for a low-battery shutdown are present
+    static bool is_charge_low(const int battery_charge) noexcept
+    {
+        return battery_charge <= pitar::config::get_low_bat_shutdown_threshold();
+    }
+
     // Sets the low_bat_shutdown_disabled override flag, wakes the worker, and optionally shows
     // an alert on the EPD.
     //
@@ -187,16 +196,42 @@ namespace pitar
     {
     }
 
-    // Checks whether conditions for a low-battery shutdown are present
-    static bool is_charge_low(const int battery_charge) noexcept
-    {
-        return battery_charge <= pitar::config::get_low_bat_shutdown_threshold();
-    }
-
     static void select_next_mode() noexcept
     {
         current_mode = static_cast<Mode>((static_cast<int>(current_mode) + 1) % NUM_USER_MODES);
         update_screen = true;
+    }
+
+    static void cancel_pending_commits() noexcept
+    {
+        ++pending::commit_generation;
+        pending::input_volume.reset();
+        pending::ng_threshold.reset();
+        timers::commit_volume_at.reset();
+        timers::commit_noise_gate_at.reset();
+    }
+
+    //==============================
+    // PiPedal Control
+    //==============================
+
+    void change_preset(std::string_view direction) noexcept
+    {
+        try
+        {
+            std::lock_guard lock(*pipedal_mtx);
+
+            if (direction == "previous")
+                pipedal_model->PreviousPreset();
+            else if (direction == "next")
+                pipedal_model->NextPreset();
+            else
+                logging::error("Unknown direction value \"{}\"", direction);
+        }
+        catch (...)
+        {
+            logging::error("Failed to select {} PiPedal preset ({})", direction, fmt::ex_what());
+        }
     }
 
     // the first enabled TooB Noise Gate in the pedalboard and its threshold, if any
@@ -216,7 +251,8 @@ namespace pitar
 
     static void try_do_preview(float value_db, auto pipedal_action, std::string_view action_fn_name,
                                std::optional<pending::Commit>& pending_var,
-                               std::optional<clock::time_point>& timer) noexcept
+                               std::optional<clock::time_point>& timer,
+                               bool set_commit_timer) noexcept
     {
         try
         {
@@ -228,18 +264,22 @@ namespace pitar
             logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
         }
 
-        pending_var = pending::Commit{value_db, ++pending::commit_generation};
-        timer = clock::now() + COMMIT_DELAY;
+        if (set_commit_timer)
+        {
+            pending_var = pending::Commit{value_db, ++pending::commit_generation};
+            timer = clock::now() + COMMIT_DELAY;
+        }
     }
 
-    static void preview_input_vol(float vol_value_db) noexcept
+    static void preview_input_vol(float vol_value_db, bool set_commit_timer = true) noexcept
     {
         try_do_preview(
             vol_value_db, [&vol_value_db] { pipedal_model->PreviewInputVolume(vol_value_db); },
-            "PreviewInputVolume", pending::input_volume, timers::commit_volume_at);
+            "PreviewInputVolume", pending::input_volume, timers::commit_volume_at,
+            set_commit_timer);
     }
 
-    static void preview_noise_gate(float gate_threshold_db) noexcept
+    static void preview_noise_gate(float gate_threshold_db, bool set_commit_timer = true) noexcept
     {
         if (!pipedal_cache::noise_gate.exists())
             return;
@@ -250,10 +290,95 @@ namespace pitar
                 pipedal_model->PreviewControl(-1, pipedal_cache::noise_gate.instance_id,
                                               "threshold", gate_threshold_db);
             },
-            "PreviewControl", pending::ng_threshold, timers::commit_noise_gate_at);
+            "PreviewControl", pending::ng_threshold, timers::commit_noise_gate_at,
+            set_commit_timer);
     }
 
-    // Event handlers
+    static void try_do_commit(std::optional<pending::Commit>& pending_var, auto pipedal_action,
+                              std::string_view action_fn_name,
+                              std::optional<clock::time_point>& timer) noexcept
+    {
+        if (pending_var.has_value() && pending_var->generation == pending::commit_generation.load())
+        {
+            try
+            {
+                std::lock_guard lock(*pipedal_mtx);
+                pipedal_action();
+            }
+            catch (...)
+            {
+                logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
+            }
+        }
+
+        pending_var.reset();
+        timer.reset();
+    }
+
+    static void pedal_or_pedalboard_changed(bool invalidate_pitar)
+    {
+        std::string new_preset_name;
+        float new_input_volume_db = 0.0f;
+        pipedal_cache::PiPedalNoiseGate new_noise_gate{};
+
+        try
+        {
+            std::lock_guard lock(*pipedal_mtx);
+
+            auto& pb = pipedal_model->GetPedalboard();
+            new_preset_name = pb.name();
+            new_input_volume_db = pb.input_volume_db();
+            new_noise_gate = find_noise_gate(pb);
+        }
+        catch (...)
+        {
+            logging::error("Failed to read PiPedal's current pedalboard ({})", fmt::ex_what());
+            return;
+        }
+
+        // if a new pedal value came from outside of Pitar, make sure Pitar's pending pedal value
+        // commits are canceled and PiPedal's audio host is resynced if needed
+        auto current_commit_gen = pending::commit_generation.load();
+        auto check_pending_valid = [&invalidate_pitar, &current_commit_gen](
+                                       std::optional<pending::Commit>& pending, float new_value) {
+            if (!invalidate_pitar && pending.has_value())
+                if (pending->generation != current_commit_gen || pending->value_db != new_value)
+                    invalidate_pitar = true;
+        };
+        check_pending_valid(pending::input_volume, new_input_volume_db);
+        check_pending_valid(pending::ng_threshold, new_noise_gate.threshold_db);
+
+        bool preset_name_changed = pipedal_cache::preset_name != new_preset_name;
+        bool input_volume_changed = pipedal_cache::input_volume_db != new_input_volume_db;
+        bool noise_gate_changed = pipedal_cache::noise_gate != new_noise_gate;
+
+        // cache the new values
+        pipedal_cache::preset_name = new_preset_name;
+        pipedal_cache::input_volume_db = new_input_volume_db;
+        pipedal_cache::noise_gate = new_noise_gate;
+
+        if (invalidate_pitar)
+        {
+            // invalidate any pending pedal value changes
+            cancel_pending_commits();
+
+            // resync PiPedal's audio host to wipe out Pitar's previewed pedal values
+            preview_input_vol(pipedal_cache::input_volume_db, false);
+            preview_noise_gate(pipedal_cache::noise_gate.threshold_db, false);
+        }
+
+        if ((current_mode == Mode::PresetsTelemetry && preset_name_changed) ||
+            (current_mode == Mode::InputGain || input_volume_changed) ||
+            (current_mode == Mode::NoiseGate && noise_gate_changed))
+        {
+            // set the flag so the worker will update the EPD before completing its iteration
+            update_screen = true;
+        }
+    }
+
+    //==============================
+    // Event Handlers
+    //==============================
 
     using namespace events;
 
@@ -289,23 +414,10 @@ namespace pitar
             if (current_mode == Mode::PresetsTelemetry)
             {
                 // change the current preset
-                auto change_preset = [&](std::string_view dir_str, auto pipedal_action) {
-                    try
-                    {
-                        std::lock_guard lock(*pipedal_mtx);
-                        pipedal_action();
-                    }
-                    catch (...)
-                    {
-                        logging::error("Failed to change to {} PiPedal preset ({})", dir_str,
-                                       fmt::ex_what());
-                    }
-                };
-
                 if (e.button == EventButton::Left)
-                    change_preset("previous", [] { pipedal_model->PreviousPreset(); });
+                    change_preset("previous");
                 else
-                    change_preset("next", [] { pipedal_model->NextPreset(); });
+                    change_preset("next");
             }
             else
             {
@@ -325,7 +437,7 @@ namespace pitar
                     const float nudged =
                         std::clamp(initial_val + nudge_by, val_range.TRUE_MIN, val_range.TRUE_MAX);
                     // preview the new value and start its commit timer
-                    preview_fn(nudged);
+                    preview_fn(nudged, true);
                 };
 
                 if (current_mode == Mode::InputGain)
@@ -389,41 +501,29 @@ namespace pitar
 
     static void handle_update_event(const UpdateAvailableEvent& e)
     {
+        epd::show_alert(std::format("PiPedal {} is out. Rebuild Pitar to update.",
+                                    std::move(e.version_string)));
     }
 
     static void handle_pedalboard_changed_event(const PedalboardChangedEvent& e)
     {
+        pedal_or_pedalboard_changed(true);
     }
 
     static void handle_pedal_value_event(const PedalValueChangedEvent& e)
     {
+        pedal_or_pedalboard_changed(false);
     }
 
-    static void handle_battery_event(const BatteryStateEvent& e)
+    static void handle_battery_event(const BatteryStateEvent& e) noexcept
     {
+        battery_state = std::move(e.battery_state);
+        update_screen = true;
     }
 
-    // timer handlers
-
-    static void try_do_commit(std::optional<pending::Commit>& pending_var, auto pipedal_action,
-                              std::string_view action_fn_name,
-                              std::optional<clock::time_point>& timer) noexcept
-    {
-        if (pending_var.has_value() && pending_var->generation == pending::commit_generation.load())
-        {
-            try
-            {
-                std::lock_guard lock(*pipedal_mtx);
-                pipedal_action();
-            }
-            catch (...)
-            {
-                logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
-            }
-        }
-
-        timer.reset();
-    }
+    //==============================
+    // Timer Handlers
+    //==============================
 
     static void do_commit_volume() noexcept
     {
@@ -522,39 +622,51 @@ namespace pitar
         module_teardown();
     }
 
-    //============================
+    //==============================
     // PiPedal->Pitar Interface
-    //============================
+    //==============================
 
     void start(pipedal::PiPedalModel& pipedal_model_, std::recursive_mutex& pipedal_mtx_) noexcept
     {
         if (started_flag.load())
             return;
 
-        std::lock_guard lock(events::events_mtx);
-
-        pipedal_model = &pipedal_model_;
-        pipedal_mtx = &pipedal_mtx_;
-
-        config::try_load_config();
-
-        if (!config::get_pitar_enabled())
-        {
-            logging::info("Pitar disabled per {}", io_config::CONFIG_PATH.c_str());
-            return;
-        }
-
         try
         {
-            main_thread = std::thread(worker_fn);
+            {
+                std::lock_guard lock(events::events_mtx);
+
+                pipedal_model = &pipedal_model_;
+                pipedal_mtx = &pipedal_mtx_;
+
+                config::try_load_config();
+
+                if (!config::get_pitar_enabled())
+                {
+                    logging::info("Pitar disabled per {}", io_config::CONFIG_PATH.c_str());
+                    return;
+                }
+
+                try
+                {
+                    main_thread = std::thread(worker_fn);
+                }
+                catch (...)
+                {
+                    throw std::runtime_error(
+                        std::format("failed to start worker thread ({})", fmt::ex_what()));
+                }
+
+                started_flag.store(true);
+            }
+
+            // queue a PedalboardChangedEvent so Pitar loads the current pedalboard
+            events::add_event(events::PedalboardChangedEvent{});
         }
         catch (...)
         {
-            logging::error("Failed to start worker thread ({})", fmt::ex_what());
-            return;
+            logging::error("Pitar failed to start ({})", fmt::ex_what());
         }
-
-        started_flag.store(true);
     }
 
     void close(bool join_worker) noexcept
