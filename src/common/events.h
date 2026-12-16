@@ -132,16 +132,22 @@ namespace pitar
             }
         }
 
+        namespace detail
+        {
+            inline constexpr auto always_true = [](const auto&) { return true; };
+        } // namespace detail
+
         template <typename T>
-        inline void nullify_events(std::vector<event_t>* local_queue = nullptr,
-                                   std::predicate<const T&> auto pred = nullptr) noexcept
+        inline void nullify_events(
+            std::vector<event_t>* local_queue = nullptr,
+            std::predicate<const T&> auto pred = detail::always_true) noexcept
         {
             try
             {
                 std::lock_guard lock(events_mtx);
 
                 auto replace_pred = [&pred](const event_t& e) {
-                    return std::holds_alternative<T>(e) && (!pred || pred(std::get<T>(e)));
+                    return std::holds_alternative<T>(e) && pred(std::get<T>(e));
                 };
 
                 std::replace_if(events_queue.begin(), events_queue.end(), replace_pred,

@@ -139,25 +139,25 @@ def _patch_src_cmakelists(test: bool) -> None:
 
 set (PITAR_SOURCES
     # audio patch
-    src/audio/pitarAudio.cpp src/audio/pitarAudio.h
+    audio/pitarAudio.cpp audio/pitarAudio.h
 
     # common/lgpioWrapper
-    src/common/lgpioWrapper/lgpioWrapper.h src/common/lgpioWrapper/lgpioWrapper.cpp
+    common/lgpioWrapper/lgpioWrapper.h common/lgpioWrapper/lgpioWrapper.cpp
 
     # common
-    src/common/config.h src/common/fmt.h
-    src/common/logging.h src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
+    common/config.h common/fmt.h
+    common/logging.h common/ioConfig.h common/pitarVersion.h.in common/screens.h
 
     # modules/sensors
-    src/modules/sensors/gpio.h src/modules/sensors/power.h
+    modules/sensors/gpio.h modules/sensors/power.h
 
     # modules/ssd1681
-    src/modules/ssd1681/fonts.h src/modules/ssd1681/fonts.cpp src/modules/ssd1681/ssd1681.h src/modules/ssd1681/ssd1681.cpp
+    modules/ssd1681/fonts.h modules/ssd1681/fonts.cpp modules/ssd1681/ssd1681.h modules/ssd1681/ssd1681.cpp
 
     # modules
-    src/modules/blink.h src/modules/epd.h src/modules/sensors.h
+    modules/blink.h modules/epd.h modules/sensors.h
 
-    src/pitar.h src/pitar.cpp
+    pitar.h pitar.cpp
 )
 """,
             find_mode='re',

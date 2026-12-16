@@ -74,7 +74,7 @@ namespace pitar
                           << fmt::ex_what() << ")\n";
             }
 
-            template <auto LogFn> struct Lv2Logger
+            template <void (*LogFn)(const std::string&)> struct Lv2Logger
             {
                 const bool show_debug_info;
                 const bool debug_only;
@@ -86,15 +86,16 @@ namespace pitar
 
                 template <typename... Args>
                 void operator()(detail::format_with_loc<std::type_identity_t<Args>...> log_fmt,
-                                [[maybe_unused]] Args&&... args)
+                                [[maybe_unused]] Args&&... args) const noexcept
                 {
                     if (!debug_only || fmt::DEBUG)
                     {
                         try
                         {
                             if (show_debug_info)
-                                LogFn("Pitar [{}]: {}", detail::location_str(log_fmt.loc),
-                                      std::format(log_fmt.fmt_str, std::forward<Args>(args)...));
+                                LogFn(std::format(
+                                    "Pitar [{}]: {}", detail::location_str(log_fmt.loc),
+                                    std::format(log_fmt.fmt_str, std::forward<Args>(args)...)));
                             else
                                 LogFn(std::format(
                                     "Pitar: {}",
@@ -107,12 +108,11 @@ namespace pitar
                     }
                 }
             };
-
         } // namespace detail
 
-        inline detail::Lv2Logger<pipedal::Lv2Log::info> info{false, false};
-        inline detail::Lv2Logger<pipedal::Lv2Log::warning> warning{false, false};
-        inline detail::Lv2Logger<pipedal::Lv2Log::error> error{true, false};
-        inline detail::Lv2Logger<pipedal::Lv2Log::info> debug{true, true};
+        inline detail::Lv2Logger<pipedal::Lv2Log::info> info(false, false);
+        inline detail::Lv2Logger<pipedal::Lv2Log::warning> warning(false, false);
+        inline detail::Lv2Logger<pipedal::Lv2Log::error> error(true, false);
+        inline detail::Lv2Logger<pipedal::Lv2Log::info> debug(true, true);
     } // namespace logging
 } // namespace pitar

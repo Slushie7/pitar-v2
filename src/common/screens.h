@@ -7,8 +7,8 @@
 #include <typeinfo>
 
 #include "common/events.h"
+#include "common/pitarVersion.h"
 #include "modules/ssd1681/ssd1681.h"
-#include "src/common/pitarVersion.h"
 
 namespace pitar
 {
