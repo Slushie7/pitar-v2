@@ -264,15 +264,22 @@ namespace pitar
             detail::epd_cv.notify_one(); // wake the worker thread
         }
 
-        inline void set_final_screen(std::shared_ptr<screen::Screen> screen)
+        inline void set_final_screen(std::shared_ptr<screen::Screen> screen) noexcept
         {
             screen->allow_partial_refresh = false;
 
-            std::lock_guard lock(detail::epd_mtx);
-            detail::final_screen = std::move(screen);
+            try
+            {
+                std::lock_guard lock(detail::epd_mtx);
+                detail::final_screen = std::move(screen);
+            }
+            catch (...)
+            {
+                logging::error("Failed to set final_screen ({})", fmt::ex_what());
+            }
         }
 
-        inline void clear_final_screen()
+        inline void clear_final_screen() noexcept
         {
             set_final_screen(std::make_unique<screen::Blank>());
         }

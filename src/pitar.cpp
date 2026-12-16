@@ -18,6 +18,7 @@
 #include "common/fmt.h"
 #include "common/ioConfig.h"
 #include "common/logging.h"
+#include "modules/blink.h"
 #include "modules/epd.h"
 #include "modules/sensors.h"
 #include "modules/sensors/gpio.h"
@@ -69,22 +70,41 @@ namespace pitar
         static std::optional<clock::time_point> commit_volume_at = std::nullopt;
         // time to commit the previewed noise gate threshold
         static std::optional<clock::time_point> commit_noise_gate_at = std::nullopt;
-        // for period screen updates showing time until shutdown
-        static std::optional<clock::time_point> shutdown_pending_wake_at = std::nullopt;
-        // time to call PiPedalModel::RequestShutdown
-        static std::optional<clock::time_point> shutdown_initiate_at = std::nullopt;
-        // if shutdown was initiated and this time elapses, abandon the shutdown request
-        static std::optional<clock::time_point> shutdown_abandon_at = std::nullopt;
+
+        // automatic low-battery shutdown-related timers
+        namespace shutdown
+        {
+            // for period screen updates showing time until shutdown
+            static std::optional<clock::time_point> pending_wake_at = std::nullopt;
+            // time to call PiPedalModel::RequestShutdown
+            static std::optional<clock::time_point> initiate_at = std::nullopt;
+            // if shutdown was initiated and this time elapses, abandon the shutdown request
+            static std::optional<clock::time_point> abandon_at = std::nullopt;
+
+            static bool any_are_set() noexcept
+            {
+                return pending_wake_at.has_value() || initiate_at.has_value() ||
+                       abandon_at.has_value();
+            }
+
+            static void reset_all() noexcept
+            {
+                pending_wake_at.reset();
+                initiate_at.reset();
+                abandon_at.reset();
+            }
+        } // namespace shutdown
+
     } // namespace timers
 
     static constexpr auto LONG_PRESS = std::chrono::milliseconds(1000);
     static constexpr auto COMMIT_DELAY = std::chrono::milliseconds(500);
     static constexpr auto SHUTDOWN_LOOP_PERIOD = std::chrono::seconds(15);
-    static constexpr auto BAT_READ_PERIOD = std::chrono::seconds(15);
-    static constexpr auto SHUTDOWN_ABANDON_PERIOD = std::chrono::seconds(30);
+    static constexpr auto SHUTDOWN_ABANDON_AFTER = std::chrono::seconds(30);
 
-    static const std::string_view LOW_BAT_SHUTDOWN_FAILED = "Low-Battery Shutdown Failed!";
-    static const std::string_view LOW_BAT_SHUTDOWN_DISABLED = "Auto Low-Battery Shutdown Disabled";
+    static constexpr std::string_view LOW_BAT_SHUTDOWN_FAILED = "Low-Battery Shutdown Failed!";
+    static constexpr std::string_view LOW_BAT_SHUTDOWN_DISABLED =
+        "Auto Low-Battery Shutdown Disabled";
 
     static constexpr int MAX_PRESET_LEN = 20; // max number of chars to render from a preset's name
 
@@ -174,17 +194,16 @@ namespace pitar
         using namespace timers;
         max_tp(commit_volume_at);
         max_tp(commit_noise_gate_at);
-        max_tp(shutdown_pending_wake_at);
-        max_tp(shutdown_initiate_at);
-        max_tp(shutdown_abandon_at);
+        max_tp(shutdown::pending_wake_at);
+        max_tp(shutdown::initiate_at);
+        max_tp(shutdown::abandon_at);
         return next_tp;
     };
 
     static bool controls_disabled() noexcept
     {
         // returns true if a shutdown is pending or a shutdown was initiated
-        return timers::shutdown_pending_wake_at.has_value() ||
-               timers::shutdown_abandon_at.has_value();
+        return timers::shutdown::any_are_set();
     }
 
     // Checks whether conditions for a low-battery shutdown are present
@@ -199,8 +218,18 @@ namespace pitar
     // The only way to reset the low_bat_shutdown_disabled flag is to restart Pitar
     //
     // Returns true if low_bat_shutdown_disabled's value changed
-    static bool disable_low_bat_shutdown(bool show_alert = true)
+    static bool disable_low_bat_shutdown(bool show_alert = true) noexcept
     {
+        if (low_bat_shutdown_disabled)
+            // already disabled - nothing to do
+            return false;
+
+        low_bat_shutdown_disabled = true;
+
+        if (show_alert)
+            epd::show_alert(LOW_BAT_SHUTDOWN_DISABLED);
+
+        return true;
     }
 
     static void select_next_mode() noexcept
@@ -337,8 +366,7 @@ namespace pitar
     }
 
     static void try_do_commit(std::optional<pending::Commit>& pending_var, auto pipedal_action,
-                              std::string_view action_fn_name,
-                              std::optional<clock::time_point>& timer) noexcept
+                              std::string_view action_fn_name) noexcept
     {
         if (pending_var.has_value() && pending_var->generation == pending::commit_generation.load())
         {
@@ -354,8 +382,6 @@ namespace pitar
                 logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
             }
         }
-
-        timer.reset();
     }
 
     static void pedal_or_pedalboard_changed(bool resync)
@@ -546,12 +572,12 @@ namespace pitar
                                     std::move(e.version_string)));
     }
 
-    static void handle_pedalboard_changed_event(const PedalboardChangedEvent& e)
+    static void handle_pedalboard_changed_event(const PedalboardChangedEvent&)
     {
         pedal_or_pedalboard_changed(true);
     }
 
-    static void handle_pedal_value_event(const PedalValueChangedEvent& e)
+    static void handle_pedal_value_event(const PedalValueChangedEvent&)
     {
         pedal_or_pedalboard_changed(false);
     }
@@ -560,6 +586,17 @@ namespace pitar
     {
         battery_state = std::move(e.battery_state);
         update_screen = true;
+        
+        if (!low_bat_shutdown_disabled && config::get_enable_low_bat_shutdown())
+        {
+            if (timers::shutdown::initiate_at.has_value())
+            {
+                // check whether low-battery conditions are still present
+                if (battery_state.has_value())
+            }
+        }
+        
+        x
     }
 
     //==============================
@@ -568,14 +605,18 @@ namespace pitar
 
     static void do_commit_volume() noexcept
     {
+        timers::commit_volume_at.reset();
+
         try_do_commit(
             pending::input_volume,
             [] { pipedal_model->SetInputVolume(pending::input_volume->value_db); },
-            "SetInputVolume", timers::commit_volume_at);
+            "SetInputVolume");
     }
 
     static void do_commit_noise_gate() noexcept
     {
+        timers::commit_noise_gate_at.reset();
+
         if (!pipedal_cache::noise_gate.exists())
             return cancel_pending_commits();
 
@@ -585,23 +626,70 @@ namespace pitar
                 pipedal_model->SetControl(-1, pipedal_cache::noise_gate.instance_id, "threshold",
                                           pending::ng_threshold->value_db);
             },
-            "SetControl", timers::commit_noise_gate_at);
+            "SetControl");
     }
 
     static void do_shutdown_pending_wake() noexcept
     {
         update_screen = true;
-        timers::shutdown_pending_wake_at.value() += SHUTDOWN_LOOP_PERIOD;
-    }
 
-    static void do_shutdown_initiate() noexcept
-    {
-        timers::shutdown_initiate_at.reset();
+        if (worker_now >= timers::shutdown::initiate_at.value())
+        {
+            // do_shutdown_initiate should be firing immediately after do_shutdown_pending_wake - no
+            // reason to queue another wakeup
+            timers::shutdown::pending_wake_at.reset();
+            return;
+        }
+
+        timers::shutdown::pending_wake_at.value() += SHUTDOWN_LOOP_PERIOD;
+
+        x
     }
 
     static void do_shutdown_abandon() noexcept
     {
-        timers::shutdown_abandon_at.reset();
+        bool was_pending = timers::shutdown::any_are_set();
+
+        // cancel all shutdown-related timers
+        timers::shutdown::reset_all();
+
+        // clear the "please recharge" message from the EPD's final_screen
+        epd::clear_final_screen();
+
+        blink::power_led_reset();
+
+        update_screen = true;
+
+        std::string message{LOW_BAT_SHUTDOWN_FAILED};
+
+        // if low-bat shutdown wasn't already disabled, add a line to the alert message
+        if (disable_low_bat_shutdown(false))
+            fmt::str_join(message, LOW_BAT_SHUTDOWN_DISABLED);
+
+        epd::show_alert(message);
+
+        if (was_pending)
+            logging::info("Low-battery shutdown aborted");
+    }
+
+    static void do_shutdown_initiate() noexcept
+    {
+        timers::shutdown::initiate_at.reset();
+
+        blink::power_led_reset();
+
+        try
+        {
+            // tell pipedald/pipedaladmind to signal a shutdown
+            if (!pipedal_model->RequestShutdown(false))
+                throw std::runtime_error("pipedaladmind refused or failed the request");
+            timers::shutdown::abandon_at = clock::now() + SHUTDOWN_ABANDON_AFTER;
+        }
+        catch (...)
+        {
+            logging::error("Call to PiPedalModel::RequestShutdown failed ({})", fmt::ex_what());
+            do_shutdown_abandon();
+        }
     }
 
     //==============================
@@ -634,7 +722,6 @@ namespace pitar
                 }
 
                 worker_now = clock::now();
-                update_screen = false;
 
                 // events
 
@@ -656,22 +743,25 @@ namespace pitar
 
                 // timers
 
-#define HANDLE_TIMER(timer)                                                                        \
-    if (timers::timer##_at.has_value() && timers::timer##_at.value() <= worker_now)                \
-        do_##timer();
+                auto handle_timer = [](std::optional<clock::time_point>& timer, auto handler_fn) {
+                    if (timer.has_value() && timer.value() <= worker_now)
+                        handler_fn();
+                };
 
-                HANDLE_TIMER(commit_volume);
-                HANDLE_TIMER(commit_noise_gate);
-                HANDLE_TIMER(shutdown_pending_wake);
-                HANDLE_TIMER(shutdown_initiate);
-                HANDLE_TIMER(shutdown_abandon);
+                handle_timer(timers::commit_volume_at, do_commit_volume);
+                handle_timer(timers::commit_noise_gate_at, do_commit_noise_gate);
+                handle_timer(timers::shutdown::pending_wake_at, do_shutdown_pending_wake);
+                handle_timer(timers::shutdown::initiate_at, do_shutdown_initiate);
+                handle_timer(timers::shutdown::abandon_at, do_shutdown_abandon);
 
-#undef HANDLE_TIMER
+                if (timers::shutdown::any_are_set())
+                    continue;
 
                 // update the EPD if necessary
 
                 if (update_screen)
                 {
+                    update_screen = false;
                 }
             }
         }

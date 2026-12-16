@@ -26,15 +26,33 @@ namespace pitar
             inline constexpr auto GPIO_POLL_PERIOD = std::chrono::milliseconds(25);
             inline constexpr auto BATTERY_READ_PERIOD = std::chrono::milliseconds(15000);
 
+            inline auto next_wake = std::chrono::steady_clock::now();
+            inline auto next_gpio_poll = next_wake;
+            inline auto next_battery_read = next_wake;
+
+            inline void poll_sensors() noexcept
+            {
+                auto now = std::chrono::steady_clock::now();
+
+                if (now >= next_gpio_poll)
+                {
+                    gpio::poll_channels();
+                    next_gpio_poll += GPIO_POLL_PERIOD;
+                }
+
+                if (now >= next_battery_read)
+                {
+                    power::poll_battery_state();
+                    next_battery_read += BATTERY_READ_PERIOD;
+                }
+
+                next_wake = std::min(next_gpio_poll, next_battery_read);
+            };
+
             inline void worker_fn() noexcept
             {
                 try
                 {
-                    auto next_wake = std::chrono::steady_clock::now();
-
-                    auto next_gpio_poll = next_wake;
-                    auto next_battery_read = next_wake;
-
                     for (;;)
                     {
                         {
@@ -47,21 +65,7 @@ namespace pitar
                                 break;
                         }
 
-                        auto now = std::chrono::steady_clock::now();
-
-                        if (now >= next_gpio_poll)
-                        {
-                            gpio::poll_channels();
-                            next_gpio_poll += GPIO_POLL_PERIOD;
-                        }
-
-                        if (now >= next_battery_read)
-                        {
-                            power::poll_battery_state();
-                            next_battery_read += BATTERY_READ_PERIOD;
-                        }
-
-                        next_wake = std::min(next_gpio_poll, next_battery_read);
+                        poll_sensors();
                     }
                 }
                 catch (...)
@@ -84,6 +88,9 @@ namespace pitar
             try
             {
                 detail::sensors_thread = std::thread(detail::worker_fn);
+                // initial poll is done here on the caller's thread (PiPedal) so Pitar's worker
+                // thread starts out with correct sensor data in the event queue
+                detail::poll_sensors();
             }
             catch (...)
             {
