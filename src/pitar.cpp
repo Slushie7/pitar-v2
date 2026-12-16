@@ -451,20 +451,27 @@ namespace pitar
     static void handle_btn_event(const ButtonPressedEvent& e, std::vector<event_t>& current_batch)
     {
         // check for left+right button low bat shutdown override
-        if ((e.button == EventButton::Left && gpio::btn_right.is_pressed()) ||
-            (e.button == EventButton::Right && gpio::btn_left.is_pressed()))
+        if (e.button == EventButton::Left || e.button == EventButton::Right)
         {
-            abort_pending_shutdown();
-            disable_low_bat_shutdown();
-
-            // abort the other button's ISR and nullify any ISR events it may have generated
             auto& opposite = e.button == EventButton::Left ? gpio::btn_right : gpio::btn_left;
-            opposite.abort_isr_event();
-            events::nullify_events<ButtonPressedEvent>(
-                &current_batch, [&opposite](const ButtonPressedEvent& o) {
-                    return o.button == opposite.get_event_button();
-                });
-            return;
+            if (opposite.is_pressed() ||
+                // opposite button's ButtonPressEvent is in the event queue somewhere
+                events::event_exists<ButtonPressedEvent>(
+                    &current_batch, [&opposite](const ButtonPressedEvent& o) {
+                        return o.button == opposite.get_event_button();
+                    }))
+            {
+                abort_pending_shutdown();
+                disable_low_bat_shutdown();
+
+                // abort the other button's ISR and nullify any ISR events it may have generated
+                opposite.abort_isr_event();
+                events::nullify_events<ButtonPressedEvent>(
+                    &current_batch, [&opposite](const ButtonPressedEvent& o) {
+                        return o.button == opposite.get_event_button();
+                    });
+                return;
+            }
         }
 
         if (controls_disabled())
@@ -540,9 +547,9 @@ namespace pitar
 
                 // abort the mode button's ISR and nullify any ISR events it may have generated
                 gpio::btn_mode.abort_isr_event();
-                events::nullify_events<PotPositionEvent>(
+                events::nullify_events<ButtonPressedEvent>(
                     &current_batch,
-                    [](const PotPositionEvent& o) { return o.pot == EventPot::Input; });
+                    [](const ButtonPressedEvent& o) { return o.button == EventButton::Mode; });
             }
 
             auto analog_to_range = [](float normalized, float range_min, float range_max) {

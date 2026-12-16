@@ -138,6 +138,34 @@ namespace pitar
         } // namespace detail
 
         template <typename T>
+        inline bool event_exists(std::vector<event_t>* local_queue = nullptr,
+                                 std::predicate<const T&> auto pred = detail::always_true) noexcept
+        {
+            try
+            {
+                std::lock_guard lock(events_mtx);
+
+                auto find_pred = [&pred](const event_t& e) {
+                    return std::holds_alternative<T>(e) && pred(std::get<T>(e));
+                };
+
+                if (std::find_if(events_queue.begin(), events_queue.end(), find_pred) !=
+                    events_queue.end())
+                    return true;
+
+                if (local_queue && std::find_if(local_queue->begin(), local_queue->end(),
+                                                find_pred) != local_queue->end())
+                    return true;
+
+                return false;
+            }
+            catch (...)
+            {
+                logging::error("Failed to search for event of given type ({})", fmt::ex_what());
+            }
+        }
+
+        template <typename T>
         inline void nullify_events(
             std::vector<event_t>* local_queue = nullptr,
             std::predicate<const T&> auto pred = detail::always_true) noexcept
