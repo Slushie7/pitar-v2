@@ -218,97 +218,132 @@ namespace pitar
         } // namespace detail
 
         // Show a new screen (nothing happens if it's the same as the current one)
-        inline void update_screen(std::shared_ptr<screen::Screen> screen)
+        inline void update_screen(std::shared_ptr<screen::Screen> screen) noexcept
         {
-            std::lock_guard lock(detail::epd_mtx);
-
-            // dedup the Screen - only trigger a render when the content has changed or a full
-            // refresh is forced
-            if (!detail::current_screen || !screen || *detail::current_screen != *screen ||
-                (screen->allow_partial_refresh != detail::current_screen->allow_partial_refresh))
+            try
             {
-                detail::current_screen = std::move(screen);
-                detail::screen_updated = true;
-                detail::epd_cv.notify_one(); // wake the worker thread
+                std::lock_guard lock(detail::epd_mtx);
+
+                // dedup the Screen - only trigger a render when the content has changed or a full
+                // refresh is forced
+                if (!detail::current_screen || !screen || *detail::current_screen != *screen ||
+                    (screen->allow_partial_refresh !=
+                     detail::current_screen->allow_partial_refresh))
+                {
+                    detail::current_screen = std::move(screen);
+                    detail::screen_updated = true;
+                    detail::epd_cv.notify_one(); // wake the worker thread
+                }
+            }
+            catch (...)
+            {
+                logging::error("Failed to set EPD's screen ({})", fmt::ex_what());
             }
         }
 
         // Queue a new alert to be displayed
         inline void show_alert(std::string_view message,
                                std::chrono::milliseconds display_for = std::chrono::seconds{3},
-                               bool override_all = false)
+                               bool override_all = false) noexcept
         {
-            // create the TextAlert and add it to the queue
-
-            auto alert = std::make_shared<screen::TextAlert>(
-                screen::TextAlert(std::string(message), display_for));
-
+            try
             {
-                std::lock_guard lock(detail::epd_mtx);
+                // create the TextAlert and add it to the queue
 
-                if (override_all)
-                    detail::alert_queue.clear();
+                auto alert = std::make_shared<screen::TextAlert>(
+                    screen::TextAlert(std::string(message), display_for));
 
-                detail::alert_queue.push_back(std::move(alert));
-
-                // limit the queue's total size by dropping older alerts
-                while (detail::alert_queue.size() > detail::MAX_ALERT_ITEMS)
                 {
-                    auto oldest = detail::alert_queue.front();
-                    // make sure any queued full refresh gets done
-                    detail::alert_queue.pop_front();
-                    if (!oldest->allow_partial_refresh && !detail::alert_queue.empty())
-                        detail::alert_queue.front()->allow_partial_refresh = false;
+                    std::lock_guard lock(detail::epd_mtx);
+
+                    if (override_all)
+                        detail::alert_queue.clear();
+
+                    detail::alert_queue.push_back(std::move(alert));
+
+                    // limit the queue's total size by dropping older alerts
+                    while (detail::alert_queue.size() > detail::MAX_ALERT_ITEMS)
+                    {
+                        auto oldest = detail::alert_queue.front();
+                        // make sure any queued full refresh gets done
+                        detail::alert_queue.pop_front();
+                        if (!oldest->allow_partial_refresh && !detail::alert_queue.empty())
+                            detail::alert_queue.front()->allow_partial_refresh = false;
+                    }
                 }
+                detail::epd_cv.notify_one(); // wake the worker thread
             }
-            detail::epd_cv.notify_one(); // wake the worker thread
+            catch (...)
+            {
+                logging::error("Failed to queue EPD alert ({})", fmt::ex_what());
+            }
         }
 
         inline void set_final_screen(std::shared_ptr<screen::Screen> screen) noexcept
         {
-            screen->allow_partial_refresh = false;
-
             try
             {
+                screen->allow_partial_refresh = false;
+
                 std::lock_guard lock(detail::epd_mtx);
                 detail::final_screen = std::move(screen);
             }
             catch (...)
             {
-                logging::error("Failed to set final_screen ({})", fmt::ex_what());
+                logging::error("Failed to set EPD's final_screen ({})", fmt::ex_what());
             }
         }
 
         inline void clear_final_screen() noexcept
         {
-            set_final_screen(std::make_unique<screen::Blank>());
-        }
-
-        inline void reset_screens()
-        {
-            std::lock_guard lock(detail::epd_mtx);
-
-            detail::current_screen.reset();
             try
             {
-                detail::final_screen = std::make_shared<screen::Blank>();
+                set_final_screen(std::make_unique<screen::Blank>());
             }
             catch (...)
             {
-                throw std::runtime_error(
-                    std::format("failed to clear final_screen ({})", fmt::ex_what()));
+                logging::error("Failed to clear EPD's final_screen ({})", fmt::ex_what());
             }
-            detail::alert_queue.clear();
         }
 
-        template <std::derived_from<screen::Screen> S> void update_screen(S screen)
+        inline void reset_screens() noexcept
         {
-            update_screen(std::make_shared<S>(std::move(screen)));
+            try
+            {
+                std::lock_guard lock(detail::epd_mtx);
+
+                detail::current_screen.reset();
+                detail::final_screen = std::make_shared<screen::Blank>();
+                detail::alert_queue.clear();
+            }
+            catch (...)
+            {
+                logging::error("Failed to reset EPD's screens ({})", fmt::ex_what());
+            }
         }
 
-        template <std::derived_from<screen::Screen> S> void set_final_screen(S screen)
+        template <std::derived_from<screen::Screen> S> void update_screen(S screen) noexcept
         {
-            set_final_screen(std::make_shared<S>(std::move(screen)));
+            try
+            {
+                update_screen(std::make_shared<S>(std::move(screen)));
+            }
+            catch (...)
+            {
+                logging::error("Failed to set EPD's screen ({})", fmt::ex_what());
+            }
+        }
+
+        template <std::derived_from<screen::Screen> S> void set_final_screen(S screen) noexcept
+        {
+            try
+            {
+                set_final_screen(std::make_shared<S>(std::move(screen)));
+            }
+            catch (...)
+            {
+                logging::error("Failed to set EPD's final_screen ({})", fmt::ex_what());
+            }
         }
 
         inline void init() noexcept

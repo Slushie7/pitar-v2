@@ -39,6 +39,22 @@ namespace pitar
             {
                 return charge_level == other.charge_level && is_charging == other.is_charging;
             }
+
+            static inline std::string display_charge(
+                const std::optional<BatteryState>& battery_state) noexcept
+            {
+                try
+                {
+                    if (battery_state.has_value())
+                        return std::format("{}%", battery_state->charge_level);
+                }
+                catch (...)
+                {
+                    logging::error("Failed to convert BatteryState charge_level to string ({})",
+                                   fmt::ex_what());
+                }
+                return "unknown charge";
+            }
         };
 
         enum class EventButton

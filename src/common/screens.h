@@ -109,13 +109,13 @@ namespace pitar
                     else
                     {
                         auto bat_state = battery_state.value();
-                        battery_state_str = std::format(
-                            "{{charge_level={}%, is_charging={}, time_rem={}}}",
-                            bat_state.charge_level, bat_state.is_charging,
-                            bat_state.time_rem.has_value()
-                                ? std::format("{}h {}m", bat_state.time_rem.value().hours,
-                                              bat_state.time_rem.value().minutes)
-                                : "unknown");
+                        battery_state_str =
+                            std::format("{{charge_level={}%, is_charging={}, time_rem={}}}",
+                                        bat_state.charge_level, bat_state.is_charging,
+                                        bat_state.time_rem.has_value()
+                                            ? std::format("{}h {}m", bat_state.time_rem->hours,
+                                                          bat_state.time_rem->minutes)
+                                            : "unknown");
                     }
 
                     return Screen::to_string() +
@@ -137,7 +137,7 @@ namespace pitar
                            // without displaying the estimated charge time remaining. The one screen
                            // that needs it (TelemetryScreen) does its own comparison
                            ((!battery_state.has_value() && !o.battery_state.has_value()) ||
-                            battery_state.value().eq_without_time_rem(o.battery_state.value()));
+                            battery_state->eq_without_time_rem(o.battery_state.value()));
                 }
 
                 Bounds draw_battery(EPDDriver& display, int cx, int cy, int length, int width,
@@ -147,7 +147,7 @@ namespace pitar
                         return Bounds(0, 0, 0, 0);
 
                     const int charge = battery_state.has_value()
-                                           ? std::clamp(battery_state.value().charge_level, 0, 100)
+                                           ? std::clamp(battery_state->charge_level, 0, 100)
                                            : 0;
 
                     // the outline's brush extends (thickness / 2) past each edge: factor that
@@ -222,7 +222,7 @@ namespace pitar
                             .fill_bg_padding = Padding{2},
                         });
                     }
-                    else if (battery_state.value().is_charging)
+                    else if (battery_state->is_charging)
                     {
                         // draw a lightning bolt
                         const double z = static_cast<double>(cy1 - cy0) * 0.2; // overall size
@@ -516,16 +516,16 @@ namespace pitar
         private:
             std::string battery_telemetry_text() const
             {
-                if (!battery_state.has_value() || !battery_state.value().time_rem.has_value())
+                if (!battery_state.has_value() || !battery_state->time_rem.has_value())
                     // failed to read MAX17048
                     return "Battery: ?";
 
-                if (battery_state.value().is_charging)
+                if (battery_state->is_charging)
                     return "Charging";
 
                 std::string time_str;
 
-                const auto [hrs_rem, mins_rem] = battery_state.value().time_rem.value();
+                const auto [hrs_rem, mins_rem] = battery_state->time_rem.value();
 
                 if (hrs_rem > 99)
                     time_str = "> 99h";

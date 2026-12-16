@@ -18,6 +18,7 @@
 #include "common/fmt.h"
 #include "common/ioConfig.h"
 #include "common/logging.h"
+#include "common/screens.h"
 #include "modules/blink.h"
 #include "modules/epd.h"
 #include "modules/sensors.h"
@@ -97,10 +98,10 @@ namespace pitar
 
     } // namespace timers
 
-    static constexpr auto LONG_PRESS = std::chrono::milliseconds(1000);
-    static constexpr auto COMMIT_DELAY = std::chrono::milliseconds(500);
-    static constexpr auto SHUTDOWN_LOOP_PERIOD = std::chrono::seconds(15);
-    static constexpr auto SHUTDOWN_ABANDON_AFTER = std::chrono::seconds(30);
+    static constexpr auto LONG_PRESS = std::chrono::milliseconds{1000};
+    static constexpr auto COMMIT_DELAY = std::chrono::milliseconds{500};
+    static constexpr auto SHUTDOWN_LOOP_PERIOD = std::chrono::seconds{15};
+    static constexpr auto SHUTDOWN_ABANDON_AFTER = std::chrono::seconds{30};
 
     static constexpr std::string_view LOW_BAT_SHUTDOWN_FAILED = "Low-Battery Shutdown Failed!";
     static constexpr std::string_view LOW_BAT_SHUTDOWN_DISABLED =
@@ -207,9 +208,15 @@ namespace pitar
     }
 
     // Checks whether conditions for a low-battery shutdown are present
-    static bool is_charge_low(const int battery_charge) noexcept
+    static bool is_charge_low(const int charge_level) noexcept
     {
-        return battery_charge <= pitar::config::get_low_bat_shutdown_threshold();
+        return charge_level <= pitar::config::get_low_bat_shutdown_threshold();
+    }
+
+    static void abort_pending_shutdown() noexcept
+    {
+        timers::shutdown::pending_wake_at.reset();
+        timers::shutdown::initiate_at.reset();
     }
 
     // Sets the low_bat_shutdown_disabled override flag, wakes the worker, and optionally shows
@@ -455,6 +462,7 @@ namespace pitar
         if ((e.button == EventButton::Left && gpio::btn_right.is_pressed()) ||
             (e.button == EventButton::Right && gpio::btn_left.is_pressed()))
         {
+            abort_pending_shutdown();
             disable_low_bat_shutdown();
 
             // abort the other button's ISR and nullify any ISR events it may have generated
@@ -586,17 +594,38 @@ namespace pitar
     {
         battery_state = std::move(e.battery_state);
         update_screen = true;
-        
-        if (!low_bat_shutdown_disabled && config::get_enable_low_bat_shutdown())
+
+        if (timers::shutdown::abandon_at.has_value())
+            // shutdown already initiated
+            return;
+
+        if (!low_bat_shutdown_disabled && config::get_enable_low_bat_shutdown() &&
+            battery_state.has_value())
         {
+            // check whether conditions for low-battery shutdown are present
+
             if (timers::shutdown::initiate_at.has_value())
             {
-                // check whether low-battery conditions are still present
-                if (battery_state.has_value())
+                // shutdown pending: check whether low-battery conditions are still present
+                if ((battery_state->is_charging ||
+                     // note: subtracting 1 for hysteresis
+                     !is_charge_low(std::max(0, battery_state->charge_level - 1))))
+                {
+                    // conditions for shutdown are no longer present
+                    abort_pending_shutdown();
+                    logging::debug("Shutdown aborted (battery charge sufficient)");
+                }
+                return;
+            }
+
+            if (!battery_state->is_charging && is_charge_low(battery_state->charge_level))
+            {
+                // low battery - queue the pending shutdown
+                timers::shutdown::pending_wake_at = worker_now;
+                timers::shutdown::initiate_at =
+                    worker_now + std::chrono::seconds{config::get_shutdown_grace_period_s()};
             }
         }
-        
-        x
     }
 
     //==============================
@@ -635,28 +664,44 @@ namespace pitar
 
         if (worker_now >= timers::shutdown::initiate_at.value())
         {
-            // do_shutdown_initiate should be firing immediately after do_shutdown_pending_wake - no
-            // reason to queue another wakeup
+            // do_shutdown_initiate will fire immediately after returning - no reason to queue
+            // another wakeup
             timers::shutdown::pending_wake_at.reset();
             return;
         }
 
         timers::shutdown::pending_wake_at.value() += SHUTDOWN_LOOP_PERIOD;
 
-        x
+        const int seconds_remaining =
+            std::max(0, static_cast<int>(std::chrono::ceil<std::chrono::seconds>(
+                                             timers::shutdown::initiate_at.value() - worker_now)
+                                             .count()));
+
+        // set the power LED to blink repeatedly
+        if (seconds_remaining <= 30)
+            blink::power_led_blink(blink::speed::Fast);
+        else
+            blink::power_led_blink(blink::speed::Medium);
+
+        if (battery_state.has_value())
+            logging::info("Low battery ({}%): shutdown in {} second{}...",
+                          battery_state->charge_level, seconds_remaining,
+                          seconds_remaining == 1 ? "" : "s");
+        else
+            logging::info("Low battery (charge unknown): shutdown in {} second{}...",
+                          seconds_remaining, seconds_remaining == 1 ? "" : "s");
+
+        // update the EPD to show the time remaining
+        epd::update_screen(screen::ShutdownPending(seconds_remaining, battery_state));
     }
 
     static void do_shutdown_abandon() noexcept
     {
-        bool was_pending = timers::shutdown::any_are_set();
-
         // cancel all shutdown-related timers
-        timers::shutdown::reset_all();
+        timers::shutdown::abandon_at.reset();
 
         // clear the "please recharge" message from the EPD's final_screen
         epd::clear_final_screen();
-
-        blink::power_led_reset();
 
         update_screen = true;
 
@@ -668,14 +713,21 @@ namespace pitar
 
         epd::show_alert(message);
 
-        if (was_pending)
-            logging::info("Low-battery shutdown aborted");
+        logging::info("Low-battery shutdown aborted");
     }
 
     static void do_shutdown_initiate() noexcept
     {
         timers::shutdown::initiate_at.reset();
 
+        logging::info("Low-battery shutdown via pipedaladmind ({} remaining)",
+                      events::BatteryState::display_charge(battery_state));
+
+        // show the "Shutdown Imminent" message on the EPD
+        epd::update_screen(screen::ShutdownPending(0, battery_state));
+        epd::set_final_screen(screen::PleaseRecharge(battery_state));
+
+        // reset the Pi's power LED so it isn't still blinking when it gets turned back on
         blink::power_led_reset();
 
         try
