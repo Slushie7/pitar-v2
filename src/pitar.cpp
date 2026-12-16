@@ -87,13 +87,6 @@ namespace pitar
                 return pending_wake_at.has_value() || initiate_at.has_value() ||
                        abandon_at.has_value();
             }
-
-            static void reset_all() noexcept
-            {
-                pending_wake_at.reset();
-                initiate_at.reset();
-                abandon_at.reset();
-            }
         } // namespace shutdown
 
     } // namespace timers
