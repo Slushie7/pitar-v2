@@ -12,7 +12,7 @@ namespace pipedal
         FirePedalboardChanged();
     }
 
-    void PiPedalModel::FirePresetChanged()
+    void PiPedalModel::SetPresetChanged()
     {
         pitar::on_pedal_value_changed();
     }
@@ -69,7 +69,7 @@ namespace pipedal
     void PiPedalModel::SetInputVolume(float value)
     {
         PreviewInputVolume(value);
-        FirePresetChanged();
+        SetPresetChanged();
     }
 
     void PiPedalModel::PreviewInputVolume(float value)
@@ -79,7 +79,7 @@ namespace pipedal
 
     void PiPedalModel::SetControl(int64_t, int64_t, const std::string&, float)
     {
-        FirePresetChanged();
+        SetPresetChanged();
     }
 
     void PiPedalModel::PreviewControl(int64_t, int64_t, const std::string&, float)

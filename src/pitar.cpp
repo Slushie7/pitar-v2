@@ -557,7 +557,7 @@ namespace pitar
                     normalized_position, RANGE_INPUT_VOL.RANGE_MIN, RANGE_INPUT_VOL.RANGE_MAX);
                 preview_input_vol(vol_value_db);
             }
-            else
+            else if (current_mode == Mode::NoiseGate)
             {
                 const float gate_threshold_db = analog_to_range(
                     normalized_position, RANGE_NOISE_GATE.RANGE_MIN, RANGE_NOISE_GATE.RANGE_MAX);
@@ -710,6 +710,7 @@ namespace pitar
 
     static void do_shutdown_initiate() noexcept
     {
+        timers::shutdown::pending_wake_at.reset();
         timers::shutdown::initiate_at.reset();
 
         logging::info("Low-battery shutdown via pipedaladmind ({} remaining)",
@@ -909,37 +910,35 @@ namespace pitar
         if (started_flag.load())
             return;
 
+        config::try_load_config();
+
+        if (!config::get_pitar_enabled())
+        {
+            logging::info("Pitar disabled per {}", io_config::CONFIG_PATH.c_str());
+            return;
+        }
+
         try
         {
+            // queue a PedalboardChangedEvent so Pitar loads the current pedalboard
+            events::events_queue.push_back(events::PedalboardChangedEvent{});
+
+            std::lock_guard lock(events::events_mtx);
+
+            pipedal_model = &pipedal_model_;
+            pipedal_mtx = &pipedal_mtx_;
+
+            try
             {
-                std::lock_guard lock(events::events_mtx);
-
-                pipedal_model = &pipedal_model_;
-                pipedal_mtx = &pipedal_mtx_;
-
-                config::try_load_config();
-
-                if (!config::get_pitar_enabled())
-                {
-                    logging::info("Pitar disabled per {}", io_config::CONFIG_PATH.c_str());
-                    return;
-                }
-
-                // queue a PedalboardChangedEvent so Pitar loads the current pedalboard
-                events::add_event(events::PedalboardChangedEvent{});
-
-                try
-                {
-                    main_thread = std::thread(worker_fn);
-                }
-                catch (...)
-                {
-                    throw std::runtime_error(
-                        std::format("failed to start worker thread ({})", fmt::ex_what()));
-                }
-
-                started_flag.store(true);
+                main_thread = std::thread(worker_fn);
             }
+            catch (...)
+            {
+                throw std::runtime_error(
+                    std::format("failed to start worker thread ({})", fmt::ex_what()));
+            }
+
+            started_flag.store(true);
         }
         catch (...)
         {

@@ -186,7 +186,6 @@ namespace pitar
                     std::chrono::steady_clock::time_point time_pt =
                         std::chrono::steady_clock::now()) const
                 {
-                    std::lock_guard lock(gpio_mtx);
                     return fmt::to_ms(time_pt - first_pressed);
                 }
 
@@ -393,7 +392,7 @@ namespace pitar
                                     (trigger == Trigger::OnChange && position != current_value))
                                 {
                                     events::add_event(
-                                        events::PotPositionEvent(event_pot, position.value()));
+                                        events::PotPositionEvent(event_pot, current_value));
                                 }
                                 position = current_value;
                                 // clamp to prevent overflow

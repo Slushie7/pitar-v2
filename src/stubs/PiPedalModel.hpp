@@ -19,7 +19,7 @@ namespace pipedal
 
         pipedal::Pedalboard pedalboard = test_presets[0];
         void LoadPreset();
-        void FirePresetChanged();
+        void SetPresetChanged();
         void FirePedalboardChanged();
 
     public:

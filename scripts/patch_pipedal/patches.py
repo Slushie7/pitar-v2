@@ -58,12 +58,14 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
         with BlockExtractor(file, 'PiPedalModel::~PiPedalModel()') as destruct:
             destruct.add_to_start('pitar::close();\n')
 
-        # patch PiPedalModel::FirePresetChanged
+        # patch PiPedalModel::SetPresetChanged
         # this method fires when a ControlValue changes, a PedalboardItem is enabled/disabled, etc
-        with BlockExtractor(file, 'void PiPedalModel::FirePresetChanged(bool changed)') as fpc:
-            fpc.prepend_code(
-                'for (auto &subscriber : subscribers)',
-                'pitar::on_pedal_value_changed();',
+        with BlockExtractor(
+            file, 'void PiPedalModel::SetPresetChanged(int64_t clientId, bool value, bool changeSnapshotSelect)'
+        ) as spc:
+            spc.prepend_code(
+                'if (value != this->hasPresetChanged)',
+                '\npitar::on_pedal_value_changed();',
             )
 
         # patch PiPedalModel::FirePedalboardChanged
