@@ -738,6 +738,70 @@ namespace pitar
     }
 
     //==============================
+    // Mode Handlers
+    //==============================
+
+    static void mode_telemetry() noexcept
+    {
+        try
+        {
+            auto preset_name = fmt::str_truncate(pipedal_cache::preset_name, MAX_PRESET_LEN);
+            epd::update_screen(screen::TelemetryScreen{preset_name, battery_state});
+        }
+        catch (...)
+        {
+            logging::error("\"Telemetry\" mode handler failed ({})", fmt::ex_what());
+        }
+    }
+
+    static void mode_input_volume() noexcept
+    {
+        try
+        {
+            float value_db = pending::input_volume.has_value() ? pending::input_volume->value_db
+                                                               : pipedal_cache::input_volume_db;
+            bool partial = pending::input_volume.has_value();
+            epd::update_screen(
+                screen::AnalogScreen{"Input Volume", value_db, RANGE_INPUT_VOL.RANGE_MIN,
+                                     RANGE_INPUT_VOL.RANGE_MAX, partial, battery_state});
+        }
+        catch (...)
+        {
+            logging::error("\"Input Volume\" mode handler failed ({})", fmt::ex_what());
+        }
+    }
+
+    static void mode_noise_gate() noexcept
+    {
+        try
+        {
+            if (pipedal_cache::noise_gate.exists())
+            {
+                float value_db;
+                bool partial = false;
+
+                if (pending::ng_threshold.has_value())
+                {
+                    value_db = pending::ng_threshold->value_db;
+                    partial = true;
+                }
+                else
+                    value_db = pipedal_cache::noise_gate.threshold_db;
+
+                epd::update_screen(
+                    screen::AnalogScreen{"Noise Gate", value_db, RANGE_INPUT_VOL.RANGE_MIN,
+                                         RANGE_INPUT_VOL.RANGE_MAX, partial, battery_state});
+            }
+            else
+                epd::update_screen(screen::TextScreen{"TooB Noise Gate Not Found", battery_state});
+        }
+        catch (...)
+        {
+            logging::error("\"Noise Gate\" mode handler failed ({})", fmt::ex_what());
+        }
+    }
+
+    //==============================
     // Main Worker Function
     //==============================
 
@@ -745,6 +809,7 @@ namespace pitar
     {
         try
         {
+            // initialize the other modules before continuing
             sensors::init();
             epd::init();
 
@@ -807,6 +872,24 @@ namespace pitar
                 if (update_screen)
                 {
                     update_screen = false;
+
+                    switch (current_mode)
+                    {
+                    case Mode::PresetsTelemetry:
+                        mode_telemetry();
+                        break;
+                    case Mode::InputGain:
+                        mode_input_volume();
+                        break;
+                    case Mode::NoiseGate:
+                        mode_noise_gate();
+                        break;
+                    case Mode::COUNT:
+                        mode_telemetry();
+                        logging::error("Main worker function encountered Mode::COUNT. This should "
+                                       "not have happened. Defaulting to Mode::PresetsTelemetry");
+                        break;
+                    }
                 }
             }
         }
@@ -843,6 +926,9 @@ namespace pitar
                     return;
                 }
 
+                // queue a PedalboardChangedEvent so Pitar loads the current pedalboard
+                events::add_event(events::PedalboardChangedEvent{});
+
                 try
                 {
                     main_thread = std::thread(worker_fn);
@@ -855,9 +941,6 @@ namespace pitar
 
                 started_flag.store(true);
             }
-
-            // queue a PedalboardChangedEvent so Pitar loads the current pedalboard
-            events::add_event(events::PedalboardChangedEvent{});
         }
         catch (...)
         {
