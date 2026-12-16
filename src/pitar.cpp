@@ -170,7 +170,7 @@ namespace pitar
         };
 
         static std::optional<Commit> input_volume; // previewed (uncommitted) value
-        static std::optional<Commit> ng_threshold; // previewed (uncommitted) value
+        static std::optional<Commit> noise_gate;   // previewed (uncommitted) value
         static std::atomic<unsigned int> commit_generation{0};
     } // namespace pending
 
@@ -242,7 +242,7 @@ namespace pitar
     {
         ++pending::commit_generation;
         pending::input_volume.reset();
-        pending::ng_threshold.reset();
+        pending::noise_gate.reset();
         timers::commit_volume_at.reset();
         timers::commit_noise_gate_at.reset();
     }
@@ -361,8 +361,7 @@ namespace pitar
                 pipedal_model->PreviewControl(-1, pipedal_cache::noise_gate.instance_id,
                                               "threshold", gate_threshold_db);
             },
-            "PreviewControl", pending::ng_threshold, timers::commit_noise_gate_at,
-            set_commit_timer);
+            "PreviewControl", pending::noise_gate, timers::commit_noise_gate_at, set_commit_timer);
     }
 
     static void try_do_commit(std::optional<pending::Commit>& pending_var, auto pipedal_action,
@@ -408,7 +407,7 @@ namespace pitar
                         resync = true;
             };
             check_pending_agrees(pending::input_volume, new_input_volume_db);
-            check_pending_agrees(pending::ng_threshold, new_noise_gate.threshold_db);
+            check_pending_agrees(pending::noise_gate, new_noise_gate.threshold_db);
 
             // invalidate any pending pedal value commits
             cancel_pending_commits();
@@ -519,7 +518,7 @@ namespace pitar
                         // pedalboard lacks a noise gate plugin
                         return;
 
-                    do_nudge(pipedal_cache::noise_gate.threshold_db, pending::ng_threshold,
+                    do_nudge(pipedal_cache::noise_gate.threshold_db, pending::noise_gate,
                              RANGE_NOISE_GATE, preview_noise_gate);
                 }
             }
@@ -643,10 +642,10 @@ namespace pitar
             return cancel_pending_commits();
 
         try_do_commit(
-            pending::ng_threshold,
+            pending::noise_gate,
             [] {
                 pipedal_model->SetControl(-1, pipedal_cache::noise_gate.instance_id, "threshold",
-                                          pending::ng_threshold->value_db);
+                                          pending::noise_gate->value_db);
             },
             "SetControl");
     }
@@ -780,9 +779,9 @@ namespace pitar
                 float value_db;
                 bool partial = false;
 
-                if (pending::ng_threshold.has_value())
+                if (pending::noise_gate.has_value())
                 {
-                    value_db = pending::ng_threshold->value_db;
+                    value_db = pending::noise_gate->value_db;
                     partial = true;
                 }
                 else
