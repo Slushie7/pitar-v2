@@ -178,7 +178,7 @@ namespace pitar
     // Worker Loop Methods
     //============================
 
-    clock::time_point next_wake_at()
+    inline clock::time_point next_wake_at()
     {
         auto next_tp = clock::time_point::max();
         auto max_tp = [&next_tp](const std::optional<clock::time_point>& tp) {
@@ -251,7 +251,7 @@ namespace pitar
     // PiPedal Control
     //==============================
 
-    void change_preset(std::string_view direction) noexcept
+    inline void change_preset(std::string_view direction) noexcept
     {
         try
         {

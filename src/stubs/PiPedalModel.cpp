@@ -10,17 +10,16 @@ namespace pipedal
     {
         pedalboard = test_presets[preset_idx];
         FirePedalboardChanged();
-        SetPresetChanged();
+    }
+
+    void PiPedalModel::FirePresetChanged()
+    {
+        pitar::on_pedal_value_changed();
     }
 
     void PiPedalModel::FirePedalboardChanged()
     {
-        pitar::on_pedalboard_changed(true);
-    }
-
-    void PiPedalModel::SetPresetChanged()
-    {
-        pitar::on_pedalboard_changed(false);
+        pitar::on_pedalboard_changed();
     }
 
     void PiPedalModel::Post(std::function<void()> fn)
@@ -34,8 +33,8 @@ namespace pipedal
         if (preset_idx < 0)
             preset_idx = (int)(test_presets.size()) - 1;
 
-        pitar::logging::print_debug("Switched to {} (\"{}\")", preset_idx,
-                                  test_presets[preset_idx].name());
+        pitar::logging::debug("Switched to {} (\"{}\")", preset_idx,
+                              test_presets[preset_idx].name());
         LoadPreset();
     }
 
@@ -45,15 +44,15 @@ namespace pipedal
         preset_idx++;
         if (preset_idx >= (int)(test_presets.size()))
             preset_idx = 0;
-        pitar::logging::print_debug("Switched to {} (\"{}\")", preset_idx,
-                                  test_presets[preset_idx].name());
+        pitar::logging::debug("Switched to {} (\"{}\")", preset_idx,
+                              test_presets[preset_idx].name());
         LoadPreset();
     }
 
     bool PiPedalModel::RequestShutdown(bool mode)
     {
         const std::string action = mode ? "reboot" : "shutdown";
-        pitar::logging::print_debug("Requested {}", action);
+        pitar::logging::debug("Requested {}", action);
         return true;
     }
 
@@ -70,7 +69,7 @@ namespace pipedal
     void PiPedalModel::SetInputVolume(float value)
     {
         PreviewInputVolume(value);
-        SetPresetChanged();
+        FirePresetChanged();
     }
 
     void PiPedalModel::PreviewInputVolume(float value)
@@ -80,7 +79,7 @@ namespace pipedal
 
     void PiPedalModel::SetControl(int64_t, int64_t, const std::string&, float)
     {
-        SetPresetChanged();
+        FirePresetChanged();
     }
 
     void PiPedalModel::PreviewControl(int64_t, int64_t, const std::string&, float)

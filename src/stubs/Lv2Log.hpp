@@ -9,15 +9,15 @@ namespace pipedal
     {
         inline void info(const std::string& msg)
         {
-            std::cout << "Info: " << msg << std::endl;
+            std::cout << "INF: " << msg << std::endl;
         }
         inline void warning(const std::string& msg)
         {
-            std::cout << "Warning: " << msg << std::endl;
+            std::cout << "WRN: " << msg << std::endl;
         }
         inline void error(const std::string& msg)
         {
-            std::cout << "Error: " << msg << std::endl;
+            std::cout << "ERR: " << msg << std::endl;
         }
     } // namespace Lv2Log
 } // namespace pipedal

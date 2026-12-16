@@ -7,7 +7,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     add_compile_options(-mcpu=cortex-a76)
 endif()
 
-configure_file(src/common/pitarVersion.h.in src/common/pitarVersion.h @ONLY)
+configure_file(src/common/pitarVersion.h.in common/pitarVersion.h @ONLY)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 17)
