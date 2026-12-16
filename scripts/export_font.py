@@ -72,9 +72,7 @@ namespace ssd1681
 
         std::uint8_t Font::get_pixel(const CharGlyph& glyph, unsigned int x, unsigned int y) const
         {{
-            #pragma clang unsafe_buffer_usage begin
             {get_pixel_body}
-            #pragma clang unsafe_buffer_usage end
         }}
 
         const Font& Font::get_prev_size() const
