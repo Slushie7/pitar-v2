@@ -38,7 +38,7 @@ add_executable(pitar_test
     src/audio/pitarAudio.cpp src/audio/pitarAudio.h
 
     # common/lgpioWrapper
-    src/common/lgpioWrapper/lgpioWrapper.h src/common/lgpioWrapper/lgpioWrapper.cpp
+    src/common/lgpioWrapper/lgpioWrapper.h
 
     # common
     src/common/config.h src/common/fmt.h

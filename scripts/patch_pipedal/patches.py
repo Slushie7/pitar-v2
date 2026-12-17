@@ -144,7 +144,7 @@ set (PITAR_SOURCES
     audio/pitarAudio.cpp audio/pitarAudio.h
 
     # common/lgpioWrapper
-    common/lgpioWrapper/lgpioWrapper.h common/lgpioWrapper/lgpioWrapper.cpp
+    common/lgpioWrapper/lgpioWrapper.h
 
     # common
     common/config.h common/fmt.h
