@@ -50,7 +50,7 @@ namespace pitar
     enum class Mode
     {
         PresetsTelemetry,
-        InputGain,
+        InputVolume,
         NoiseGate,
         COUNT
     };
@@ -435,7 +435,7 @@ namespace pitar
             }
 
             if ((current_mode == Mode::PresetsTelemetry && preset_name_changed) ||
-                (current_mode == Mode::InputGain || input_volume_changed) ||
+                (current_mode == Mode::InputVolume || input_volume_changed) ||
                 (current_mode == Mode::NoiseGate && noise_gate_changed))
             {
                 // set the flag so the worker will update the EPD before completing its iteration
@@ -520,7 +520,7 @@ namespace pitar
                     preview_fn(nudged, true);
                 };
 
-                if (current_mode == Mode::InputGain)
+                if (current_mode == Mode::InputVolume)
                 {
                     do_nudge(pipedal_cache::input_volume_db, pending::input_volume, RANGE_INPUT_VOL,
                              preview_input_vol);
@@ -558,22 +558,22 @@ namespace pitar
                     [](const ButtonPressedEvent& o) { return o.button == EventButton::Mode; });
             }
 
-            auto analog_to_range = [](float normalized, float range_min, float range_max) {
+            auto analog_to_range = [](float normalized, AnalogRange range) {
                 // map a value from range [0.0, 1.0] to range [range_min, range_max]
-                return std::clamp(normalized, 0.0f, 1.0f) * (range_max - range_min) + range_min;
+                return std::clamp(normalized, 0.0f, 1.0f) * (range.RANGE_MAX - range.RANGE_MIN) +
+                       range.RANGE_MIN;
             };
 
             const float normalized_position = static_cast<float>(e.position);
-            if (current_mode == Mode::InputGain)
+            if (current_mode == Mode::InputVolume)
             {
-                const float vol_value_db = analog_to_range(
-                    normalized_position, RANGE_INPUT_VOL.RANGE_MIN, RANGE_INPUT_VOL.RANGE_MAX);
+                const float vol_value_db = analog_to_range(normalized_position, RANGE_INPUT_VOL);
                 preview_input_vol(vol_value_db);
             }
             else if (current_mode == Mode::NoiseGate)
             {
-                const float gate_threshold_db = analog_to_range(
-                    normalized_position, RANGE_NOISE_GATE.RANGE_MIN, RANGE_NOISE_GATE.RANGE_MAX);
+                const float gate_threshold_db =
+                    analog_to_range(normalized_position, RANGE_NOISE_GATE);
                 preview_noise_gate(gate_threshold_db);
             }
         }
@@ -802,8 +802,8 @@ namespace pitar
                     value_db = pipedal_cache::noise_gate.threshold_db;
 
                 epd::update_screen(
-                    screen::AnalogScreen{"Noise Gate", value_db, RANGE_INPUT_VOL.RANGE_MIN,
-                                         RANGE_INPUT_VOL.RANGE_MAX, partial, battery_state});
+                    screen::AnalogScreen{"Noise Gate", value_db, RANGE_NOISE_GATE.RANGE_MIN,
+                                         RANGE_NOISE_GATE.RANGE_MAX, partial, battery_state});
             }
             else
                 epd::update_screen(screen::TextScreen{"TooB Noise Gate Not Found", battery_state});
@@ -891,7 +891,7 @@ namespace pitar
                     case Mode::PresetsTelemetry:
                         mode_telemetry();
                         break;
-                    case Mode::InputGain:
+                    case Mode::InputVolume:
                         mode_input_volume();
                         break;
                     case Mode::NoiseGate:
