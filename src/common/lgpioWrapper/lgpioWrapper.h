@@ -1,12 +1,16 @@
 #pragma once
 #include <cstddef>
+#include <deque>
+#include <fcntl.h>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <source_location>
 #include <stdexcept>
 #include <string_view>
+#include <sys/ioctl.h>
 #include <sys/types.h>
 #include <type_traits>
 #include <utility>
@@ -168,6 +172,48 @@ namespace lgpio
 #else
             return static_cast<std::uint16_t>((word << 8) | (word >> 8));
 #endif
+        }
+
+        constexpr inline int pud_to_flags(PullUpDown pud)
+        {
+            switch (pud)
+            {
+            case PullUpDown::Pullup:
+                return LG_SET_PULL_UP;
+            case PullUpDown::Pulldown:
+                return LG_SET_PULL_DOWN;
+            case PullUpDown::None:
+                return LG_SET_PULL_NONE;
+            }
+            throw std::invalid_argument("invalid PullUpDown value");
+        }
+
+        // Builds a std::string from a fixed-size char array that may not be null-terminated
+        // (lgpio fills these with strncpy).
+        template <std::size_t N> std::string from_fixed(const char (&buffer)[N])
+        {
+            return std::string(buffer, std::find(buffer, buffer + N, '\0'));
+        }
+
+        // Reads a gpiochip's label straight from the kernel. lgpio isn't used here because
+        // lgGpiochipClose() always sleeps for 100 ms, which would add up when scanning chips.
+        // Returns false if the chip can't be opened or queried.
+        inline std::string read_chip_label(int dev_num)
+        {
+            std::string label;
+            const std::string path = std::format("/dev/gpiochip{}", dev_num);
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0)
+            {
+                gpiochip_info info{};
+                const bool ok = ioctl(fd, GPIO_GET_CHIPINFO_IOCTL, &info) == 0;
+
+                ::close(fd);
+
+                if (ok)
+                    label = from_fixed(info.label);
+            }
+            return label;
         }
 
         // Common base for SPIDevice and I2CDevice: owns one lgpio handle and closes it with
@@ -706,14 +752,6 @@ namespace lgpio
     // GPIO
     // ============================================================================================
 
-    // What a pin is currently set up as.
-    enum class PinMode
-    {
-        Unconfigured,
-        Input,
-        Output,
-    };
-
     class GPIOChip : public detail::BusDevice<lgGpiochipClose>
     {
     public:
@@ -721,32 +759,77 @@ namespace lgpio
         {
             friend class GPIOChip;
 
+            enum class PinMode
+            {
+                Unclaimed,
+                Input,
+                Output,
+            };
+
+            std::string_view pin_mode_str(PinMode mode_)
+            {
+                switch (mode_)
+                {
+                case PinMode::Unclaimed:
+                    return "Unclaimed";
+                case PinMode::Input:
+                    return "Input";
+                case PinMode::Output:
+                    return "Output";
+                }
+            }
+
             GPIOChip& chip;
             std::uint8_t bcm_number;
             bool claimed = false;
+            PinMode mode = PinMode::Unclaimed;
+            PullUpDown pud = PullUpDown::None;
 
             void reset() noexcept
             {
                 claimed = false;
+                mode = PinMode::Unclaimed;
+                pud = PullUpDown::None;
             }
 
-            void claim() noexcept
+            void claim(PinMode mode_, PullUpDown pud_) noexcept
             {
                 claimed = true;
+                mode = mode_;
+                pud = pud_;
             }
-
-        public:
-            Pin(const Pin&) = delete;
-            Pin& operator=(const Pin&) = delete;
-            Pin(Pin&&) = delete;
-            Pin& operator=(Pin&&) = delete;
 
             Pin(GPIOChip& chip_, std::uint8_t bcm_number_) : chip(chip_), bcm_number(bcm_number_)
             {
             }
 
             ~Pin() = default;
+            Pin(const Pin&) = delete;
+            Pin& operator=(const Pin&) = delete;
+            Pin(Pin&&) = delete;
+            Pin& operator=(Pin&&) = delete;
 
+            void assert_usable(PinMode mode_needed, [[maybe_unused]] std::source_location loc =
+                                                        std::source_location::current())
+            {
+                if (!chip.is_open())
+                    throw std::runtime_error("GPIOChip is not currently open");
+
+                if (mode != mode_needed)
+                {
+                    if (mode == PinMode::Unclaimed)
+                        throw std::runtime_error(
+                            std::format("BCM GPIO {} is not currently claimed", bcm_number));
+                    else
+                        throw std::runtime_error(
+                            std::format("BCM GPIO {} is configured incorrectly "
+                                        "for {} (mode is \"{}\", need \"{}\")",
+                                        bcm_number, pitar::fmt::short_fn(loc), pin_mode_str(mode),
+                                        pin_mode_str(mode_needed)));
+                }
+            }
+
+        public:
             bool is_claimed() noexcept
             {
                 return claimed;
@@ -757,25 +840,77 @@ namespace lgpio
                 return bcm_number;
             }
 
+            void free()
+            {
+                if (!is_claimed())
+                    return;
+
+                detail::lgpio_try2<lgGpioFree>(chip.get_handle(), bcm_number);
+                reset(); // reset the pin's internal state
+            }
+
+            void config_input(PullUpDown pud_ = PullUpDown::None)
+            {
+                if (mode == PinMode::Input && pud == pud_)
+                    // pin already configured correctly
+                    return;
+
+                free(); // unclaim the pin if it is currently claimed
+
+                const int flags = detail::pud_to_flags(pud_);
+                detail::lgpio_try2<lgGpioClaimInput>(chip.get_handle(), flags, bcm_number);
+
+                claim(Pin::PinMode::Input, pud_);
+            }
+
+            void config_output(bool initial_state = false)
+            {
+                if (mode == PinMode::Output && pud == PullUpDown::None)
+                    // pin already configured correctly
+                    return;
+
+                free(); // unclaim the pin if it is currently claimed
+
+                detail::lgpio_try2<lgGpioClaimOutput>(chip.get_handle(), 0, bcm_number,
+                                                      initial_state ? LG_HIGH : LG_LOW);
+
+                claim(PinMode::Output, PullUpDown::None);
+            }
+
             // Read the pin's current state: returns true if HIGH; false if LOW
             bool read()
             {
-                detail::lgpio_try2<lgGpioRead>(chip.get_handle(), get_bcm_number());
+                assert_usable(PinMode::Input);
+                return detail::lgpio_try2<lgGpioRead>(chip.get_handle(), bcm_number);
             }
 
+            // Set the pin's current state: HIGH for true; LOW for false
             void write(bool value)
             {
+                assert_usable(PinMode::Output);
+                detail::lgpio_try2<lgGpioWrite>(chip.get_handle(), bcm_number,
+                                                value ? LG_HIGH : LG_LOW);
             }
         };
 
+        // class GPIOChip
     private:
         std::string name;  // e.g. "gpiochip0"
         std::string label; // e.g. "pinctrl-rp1"
-        std::vector<Pin> pins;
+        std::deque<Pin> pins;
+
+        void assert_bcm_num_valid(int bcm_number)
+        {
+            if (bcm_number < 0 || static_cast<std::size_t>(bcm_number) >= pins.size())
+                throw std::length_error(std::format(
+                    "Invalid BCM GPIO number \"{}\" for current GPIOChip: valid range is 0-{}",
+                    bcm_number, pins.size()));
+        }
 
     public:
         void close_locked() override
         {
+            // call lgGpiochipClose()
             BusDevice::close_locked();
 
             for (auto& pin : pins)
@@ -816,26 +951,84 @@ namespace lgpio
                 throw;
             }
 
-            std::vector<Pin> new_pins;
-            new_pins.reserve(chip_info.lines);
-            for (std::uint8_t bcm_number = 0; bcm_number < chip_info.lines; ++bcm_number)
-                new_pins.push_back({*this, bcm_number});
+            if (chip_info.lines <= 0)
+                throw std::runtime_error(std::format("GPIOChip {} has no lines", chip_info.label));
+            if (chip_info.lines > std::numeric_limits<std::uint8_t>::max())
+                throw std::runtime_error(std::format(
+                    "GPIOChip {} has too many lines for lgpioWrapper (lines={}, max={})",
+                    chip_info.label, chip_info.lines, std::numeric_limits<std::uint8_t>::max()));
+
+            try
+            {
+                // make sure the pins deque can store any valid BCM GPIO number for the chip
+                if (pins.size() != static_cast<std::size_t>(chip_info.lines))
+                {
+                    const std::uint8_t next_bcm = static_cast<std::uint8_t>(pins.size());
+                    const std::uint8_t max_bcm = static_cast<std::uint8_t>(chip_info.lines);
+                    for (std::uint8_t bcm_number = next_bcm; bcm_number < max_bcm; ++bcm_number)
+                        pins.emplace_back(*this, bcm_number);
+                }
+            }
+            catch (...)
+            {
+                throw std::runtime_error(
+                    std::format("Failed to initialize pins deque ({})", pitar::fmt::ex_what()));
+            }
 
             name = chip_info.name;
             label = chip_info.label;
             handle = new_handle;
         }
 
-        // Creates a closed device. Call open() before using it.
+        void open_by_label(std::string_view label_, int max_gpiochip = 16)
+        {
+            for (int dev_num = 0; dev_num < max_gpiochip; ++dev_num)
+                if (detail::read_chip_label(dev_num) == label_)
+                    return open(dev_num);
+
+            throw std::runtime_error(
+                std::format("No GPIOChip with label \"{}\" could be found", label_));
+        }
+
+        // Creates a closed GPIOChip. Call open() before using it.
         GPIOChip() noexcept : BusDevice("GPIO")
         {
         }
 
-        // Creates the device and opens it. See open().
-        // Throws: lgpio::Error if lgpio can't open the device.
+        // Creates the GPIOChip and tries to open the chip with the given device number.
         GPIOChip(int dev_num) : GPIOChip()
         {
             open(dev_num);
+        }
+
+        // Creates the GPIOChip and tries to open the chip with the given label.
+        GPIOChip(std::string_view label_) : GPIOChip()
+        {
+            open_by_label(label_);
+        }
+
+        // Configures the as an input with the given pullup/pulldown configuration and returns a Pin
+        // object that can be used to interact with it.
+        Pin& config_input(int bcm_number, PullUpDown pud = PullUpDown::None)
+        {
+            assert_bcm_num_valid(bcm_number);
+
+            Pin& pin = pins[static_cast<std::size_t>(bcm_number)];
+            pin.config_input(pud);
+
+            return pin;
+        }
+
+        // Configures the as an output with the given initial state and returns a Pin object that
+        // can be used to interact with it.
+        Pin& config_output(int bcm_number, bool initial_state = false)
+        {
+            assert_bcm_num_valid(bcm_number);
+
+            Pin& pin = pins[static_cast<std::size_t>(bcm_number)];
+            pin.config_output(initial_state);
+
+            return pin;
         }
     };
 }; // namespace lgpio
