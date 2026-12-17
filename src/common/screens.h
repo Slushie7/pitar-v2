@@ -130,14 +130,20 @@ namespace pitar
 
                 bool equals(const Screen& other) const override
                 {
+                    if (!Screen::equals(other))
+                        return false;
+
                     const auto& o = static_cast<const WithBatteryState&>(other);
-                    return Screen::equals(other) &&
-                           // compare BatteryStates without considering their time_rem - most
-                           // Screens deriving from WithBatteryState simply draw the battery icon
-                           // without displaying the estimated charge time remaining. The one screen
-                           // that needs it (TelemetryScreen) does its own comparison
-                           ((!battery_state.has_value() && !o.battery_state.has_value()) ||
-                            battery_state->eq_without_time_rem(o.battery_state.value()));
+
+                    if (!battery_state.has_value() && !o.battery_state.has_value())
+                        return true;
+
+                    // compare BatteryStates without considering their time_rem - most
+                    // Screens deriving from WithBatteryState simply draw the battery icon
+                    // without displaying the estimated charge time remaining. The one screen
+                    // that needs it (TelemetryScreen) does its own comparison
+                    return battery_state.has_value() && o.battery_state.has_value() &&
+                           battery_state->eq_without_time_rem(o.battery_state.value());
                 }
 
                 Bounds draw_battery(EPDDriver& display, int cx, int cy, int length, int width,

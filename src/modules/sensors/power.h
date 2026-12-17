@@ -69,7 +69,8 @@ namespace pitar
 
         inline std::optional<events::BatteryState> read_battery_state() noexcept
         {
-            std::optional<events::BatteryState> current_read;
+            using BatteryState = events::BatteryState;
+            std::optional<BatteryState> current_read;
 
             try
             {
@@ -130,8 +131,9 @@ namespace pitar
                         throw_failed_reg_read("CRATE");
                     }
 
+                    using TimeRemaining = BatteryState::TimeRemaining;
                     bool is_charging = false;
-                    std::optional<events::BatteryState::TimeRemaining> time_rem;
+                    std::optional<TimeRemaining> time_rem;
 
                     if (crate > 0)
                         is_charging = true;
@@ -150,11 +152,11 @@ namespace pitar
                             hrs_rem += 1.0;
                             mins_rem -= 60.0;
                         }
-                        time_rem = events::BatteryState::TimeRemaining{static_cast<int>(hrs_rem),
-                                                                       static_cast<int>(mins_rem)};
+                        time_rem =
+                            TimeRemaining{static_cast<int>(hrs_rem), static_cast<int>(mins_rem)};
                     }
 
-                    current_read = events::BatteryState{charge_level, is_charging, time_rem};
+                    current_read = BatteryState{charge_level, is_charging, time_rem};
                 }
                 catch (...)
                 {

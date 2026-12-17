@@ -171,7 +171,8 @@ namespace pitar
 
         static std::optional<Commit> input_volume; // previewed (uncommitted) value
         static std::optional<Commit> noise_gate;   // previewed (uncommitted) value
-        static std::atomic<unsigned int> commit_generation{0};
+        static std::atomic<unsigned int> input_volume_generation{0};
+        static std::atomic<unsigned int> noise_gate_generation{0};
     } // namespace pending
 
     //============================
@@ -240,7 +241,8 @@ namespace pitar
 
     static void cancel_pending_commits() noexcept
     {
-        ++pending::commit_generation;
+        ++pending::input_volume_generation;
+        ++pending::noise_gate_generation;
         pending::input_volume.reset();
         pending::noise_gate.reset();
         timers::commit_volume_at.reset();
@@ -319,6 +321,7 @@ namespace pitar
 
     static void try_do_preview(float value_db, auto pipedal_action, std::string_view action_fn_name,
                                std::optional<pending::Commit>& pending_var,
+                               std::atomic<unsigned int>& commit_gen_var,
                                std::optional<clock::time_point>& timer,
                                bool set_commit_timer) noexcept
     {
@@ -337,7 +340,7 @@ namespace pitar
 
         if (set_commit_timer)
         {
-            pending_var = pending::Commit{value_db, ++pending::commit_generation};
+            pending_var = pending::Commit{value_db, ++commit_gen_var};
             timer = worker_now + COMMIT_DELAY;
         }
     }
@@ -346,8 +349,8 @@ namespace pitar
     {
         try_do_preview(
             vol_value_db, [&vol_value_db] { pipedal_model->PreviewInputVolume(vol_value_db); },
-            "PreviewInputVolume", pending::input_volume, timers::commit_volume_at,
-            set_commit_timer);
+            "PreviewInputVolume", pending::input_volume, pending::input_volume_generation,
+            timers::commit_volume_at, set_commit_timer);
     }
 
     static void preview_noise_gate(float gate_threshold_db, bool set_commit_timer = true) noexcept
@@ -361,19 +364,22 @@ namespace pitar
                 pipedal_model->PreviewControl(-1, pipedal_cache::noise_gate.instance_id,
                                               "threshold", gate_threshold_db);
             },
-            "PreviewControl", pending::noise_gate, timers::commit_noise_gate_at, set_commit_timer);
+            "PreviewControl", pending::noise_gate, pending::noise_gate_generation,
+            timers::commit_noise_gate_at, set_commit_timer);
     }
 
-    static void try_do_commit(std::optional<pending::Commit>& pending_var, auto pipedal_action,
+    static void try_do_commit(std::optional<pending::Commit>& pending_var,
+                              std::atomic<unsigned int>& commit_gen_var, auto pipedal_action,
                               std::string_view action_fn_name) noexcept
     {
-        if (pending_var.has_value() && pending_var->generation == pending::commit_generation.load())
+        if (pending_var.has_value())
         {
             try
             {
                 std::lock_guard lock(*pipedal_mtx);
-                pipedal_action();
-                // note: unlike try_do_preview, don't set update_screen here - PiPedal will call
+                if (pending_var->generation == commit_gen_var.load())
+                    pipedal_action();
+                // note: unlike in try_do_preview, don't set update_screen here - PiPedal will call
                 // into Pitar via on_pedal_value_changed after the new value has been applied
             }
             catch (...)
@@ -398,7 +404,7 @@ namespace pitar
             // if a new pedal value came from outside of Pitar, make sure PiPedal's audio host is
             // resynced to match the new pedalboard state (a previewed value from Pitar may have
             // caused a mismatch)
-            auto current_commit_gen = pending::commit_generation.load();
+            auto current_commit_gen = pending::input_volume_generation.load();
             auto check_pending_agrees = [&resync, &current_commit_gen](
                                             std::optional<pending::Commit>& pending,
                                             float new_value) {
@@ -503,7 +509,7 @@ namespace pitar
                                             const AnalogRange& val_range, auto preview_fn) {
                     // get the value to nudge
                     if (pending_commit.has_value() &&
-                        pending_commit->generation == pending::commit_generation.load())
+                        pending_commit->generation == pending::input_volume_generation.load())
                     {
                         initial_val = pending_commit->value_db;
                     }
@@ -636,7 +642,7 @@ namespace pitar
         timers::commit_volume_at.reset();
 
         try_do_commit(
-            pending::input_volume,
+            pending::input_volume, pending::input_volume_generation,
             [] { pipedal_model->SetInputVolume(pending::input_volume->value_db); },
             "SetInputVolume");
     }
@@ -649,7 +655,7 @@ namespace pitar
             return cancel_pending_commits();
 
         try_do_commit(
-            pending::noise_gate,
+            pending::noise_gate, pending::noise_gate_generation,
             [] {
                 pipedal_model->SetControl(-1, pipedal_cache::noise_gate.instance_id, "threshold",
                                           pending::noise_gate->value_db);
@@ -995,7 +1001,7 @@ namespace pitar
             return;
 
         // invalidate any pending pedal value commits
-        ++pending::commit_generation;
+        cancel_pending_commits();
 
         events::add_event(events::PedalboardChangedEvent{});
     }
