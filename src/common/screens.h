@@ -522,12 +522,16 @@ namespace pitar
         private:
             std::string battery_telemetry_text() const
             {
-                if (!battery_state.has_value() || !battery_state->time_rem.has_value())
+                if (!battery_state.has_value())
                     // failed to read MAX17048
                     return "Battery: ?";
 
                 if (battery_state->is_charging)
                     return "Charging";
+
+                if (!battery_state->time_rem.has_value())
+                    // no charge or discharge
+                    return "Battery: > 99h";
 
                 std::string time_str;
 
