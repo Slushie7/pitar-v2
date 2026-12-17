@@ -30,21 +30,6 @@ namespace pitar
                 }
             };
 
-            // Trims full function signature down to just the qualified function name
-            inline constexpr std::string_view short_fn(std::string_view sig) noexcept
-            {
-                // extract everything up to the first parenthesis
-                const size_t paren = sig.find('(');
-                if (paren == std::string_view::npos)
-                    return sig;
-                sig = sig.substr(0, paren);
-                // extract everything after the return type
-                const size_t space = sig.rfind(' ');
-                if (space == std::string_view::npos)
-                    return sig;
-                return sig.substr(space + 1);
-            }
-
             inline constexpr std::string_view short_file_name(std::string_view file_name) noexcept
             {
                 const size_t src = file_name.find("/src/");
@@ -58,7 +43,7 @@ namespace pitar
                 try
                 {
                     return std::format("{}:{} ({})", short_file_name(loc.file_name()), loc.line(),
-                                       short_fn(loc.function_name()));
+                                       fmt::short_fn(loc.function_name()));
                 }
                 catch (...)
                 {

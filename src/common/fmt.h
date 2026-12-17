@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <format>
 #include <optional>
+#include <source_location>
 #include <string_view>
 
 namespace pitar
@@ -83,6 +84,28 @@ namespace pitar
             {
                 return "unknown error";
             }
+        }
+
+        // Trims full function signature down to just the qualified function name
+        inline constexpr std::string_view short_fn(std::string_view sig) noexcept
+        {
+            // extract everything up to the first parenthesis
+            const size_t paren = sig.find('(');
+            if (paren == std::string_view::npos)
+                return sig;
+            sig = sig.substr(0, paren);
+            // extract everything after the return type
+            const size_t space = sig.rfind(' ');
+            if (space == std::string_view::npos)
+                return sig;
+            return sig.substr(space + 1);
+        }
+
+        // Trims full function signature down to just the qualified function name
+        inline constexpr std::string_view short_fn(
+            std::source_location loc = std::source_location::current()) noexcept
+        {
+            return short_fn(loc.function_name());
         }
     } // namespace fmt
 } // namespace pitar
