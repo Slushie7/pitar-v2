@@ -133,7 +133,7 @@ namespace ssd1681
                 err = std::format("failed to close SPI device ({})", pitar::fmt::ex_what());
             }
 
-            auto try_close_pin = [&err](lgpio::Pin*& pin) {
+            auto try_close_pin = [&err](lgpio::GPIOChip::Pin*& pin) {
                 if (pin)
                 {
                     try
@@ -142,9 +142,9 @@ namespace ssd1681
                     }
                     catch (...)
                     {
-                        pitar::fmt::str_join(err,
-                                             std::format("failed to free pin {} ({})",
-                                                         pin->get_number(), pitar::fmt::ex_what()));
+                        pitar::fmt::str_join(err, std::format("failed to free pin {} ({})",
+                                                              pin->get_bcm_number(),
+                                                              pitar::fmt::ex_what()));
                     }
                     // the chip is closed below either way, so the pin can't be used again
                     pin = nullptr;

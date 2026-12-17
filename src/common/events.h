@@ -162,6 +162,7 @@ namespace pitar
             catch (...)
             {
                 logging::error("Failed to search for event of given type ({})", fmt::ex_what());
+                return false;
             }
         }
 

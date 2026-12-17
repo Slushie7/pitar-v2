@@ -766,7 +766,7 @@ namespace lgpio
                 Output,
             };
 
-            std::string_view pin_mode_str(PinMode mode_)
+            inline constexpr std::string_view pin_mode_str(PinMode mode_)
             {
                 switch (mode_)
                 {
