@@ -777,6 +777,7 @@ namespace lgpio
                 case PinMode::Output:
                     return "Output";
                 }
+                __builtin_unreachable();
             }
 
             GPIOChip& chip;
@@ -799,16 +800,6 @@ namespace lgpio
                 pud = pud_;
             }
 
-            Pin(GPIOChip& chip_, std::uint8_t bcm_number_) : chip(chip_), bcm_number(bcm_number_)
-            {
-            }
-
-            ~Pin() = default;
-            Pin(const Pin&) = delete;
-            Pin& operator=(const Pin&) = delete;
-            Pin(Pin&&) = delete;
-            Pin& operator=(Pin&&) = delete;
-
             void assert_usable(PinMode mode_needed, [[maybe_unused]] std::source_location loc =
                                                         std::source_location::current())
             {
@@ -829,7 +820,23 @@ namespace lgpio
                 }
             }
 
+            // So only GPIOChip can create Pin objects
+            class PassKey
+            {
+            };
+
         public:
+            Pin([[maybe_unused]] const PassKey&, GPIOChip& chip_, std::uint8_t bcm_number_)
+                : chip(chip_), bcm_number(bcm_number_)
+            {
+            }
+
+            ~Pin() = default;
+            Pin(const Pin&) = delete;
+            Pin& operator=(const Pin&) = delete;
+            Pin(Pin&&) = delete;
+            Pin& operator=(Pin&&) = delete;
+
             bool is_claimed() noexcept
             {
                 return claimed;
@@ -966,7 +973,7 @@ namespace lgpio
                     const std::uint8_t next_bcm = static_cast<std::uint8_t>(pins.size());
                     const std::uint8_t max_bcm = static_cast<std::uint8_t>(chip_info.lines);
                     for (std::uint8_t bcm_number = next_bcm; bcm_number < max_bcm; ++bcm_number)
-                        pins.emplace_back(*this, bcm_number);
+                        pins.emplace_back(Pin::PassKey{}, *this, bcm_number);
                 }
             }
             catch (...)
