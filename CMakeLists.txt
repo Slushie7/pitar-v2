@@ -55,6 +55,9 @@ add_executable(pitar_test
 
     src/pitar.h src/pitar.cpp
 
+    # pitar_test
+    src/pitar_test.cpp
+
     # stubs
     src/stubs/PiPedalModel.hpp src/stubs/PiPedalModel.cpp src/stubs/Lv2Log.hpp
     src/stubs/Pedalboard.hpp src/stubs/Pedalboard.cpp src/stubs/Updater.hpp
