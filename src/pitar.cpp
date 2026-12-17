@@ -203,7 +203,7 @@ namespace pitar
     // Checks whether conditions for a low-battery shutdown are present
     static bool is_charge_low(const int charge_level) noexcept
     {
-        return charge_level <= pitar::config::get_low_bat_shutdown_threshold();
+        return charge_level <= pitar::pitar_config.get_low_bat_shutdown_threshold();
     }
 
     static void abort_pending_shutdown() noexcept
@@ -479,7 +479,7 @@ namespace pitar
 
         if (e.button == EventButton::Mode)
         {
-            if (!config::get_analog_needs_mode_held() || e.duration_pressed < LONG_PRESS)
+            if (!pitar_config.get_analog_needs_mode_held() || e.duration_pressed < LONG_PRESS)
                 select_next_mode();
         }
         else
@@ -539,7 +539,7 @@ namespace pitar
 
         if (e.pot == EventPot::Input)
         {
-            if (config::get_analog_needs_mode_held())
+            if (pitar_config.get_analog_needs_mode_held())
             {
                 auto mode_btn_state = gpio::btn_mode.get_state();
                 if (!(mode_btn_state.pressed && mode_btn_state.duration_pressed >= LONG_PRESS))
@@ -598,7 +598,7 @@ namespace pitar
             // shutdown already initiated
             return;
 
-        if (!low_bat_shutdown_disabled && config::get_enable_low_bat_shutdown() &&
+        if (!low_bat_shutdown_disabled && pitar_config.get_enable_low_bat_shutdown() &&
             battery_state.has_value())
         {
             // check whether conditions for low-battery shutdown are present
@@ -622,7 +622,7 @@ namespace pitar
                 // low battery - queue the pending shutdown
                 timers::shutdown::pending_wake_at = worker_now;
                 timers::shutdown::initiate_at =
-                    worker_now + std::chrono::seconds{config::get_shutdown_grace_period_s()};
+                    worker_now + std::chrono::seconds{pitar_config.get_shutdown_grace_period_s()};
             }
         }
     }
@@ -917,9 +917,9 @@ namespace pitar
         if (started_flag.load())
             return;
 
-        config::try_load_config();
+        config_file::try_load_config();
 
-        if (!config::get_pitar_enabled())
+        if (!pitar_config.get_pitar_enabled())
         {
             logging::info("Pitar disabled per {}", io_config::CONFIG_PATH.c_str());
             return;

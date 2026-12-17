@@ -380,7 +380,7 @@ namespace pitar
                         double current_value = AnalogChannel::read_adc_channel();
 
                         // consecutive identical ADC reads needed for a reading
-                        int consec_readings_needed = config::get_analog_consec_readings();
+                        int consec_readings_needed = pitar_config.get_analog_consec_readings();
 
                         if (consec_readings_needed <= 1 || current_value == last_read ||
                             !last_read.has_value())
@@ -509,7 +509,7 @@ namespace pitar
 
         inline void recompute_analog_mask() noexcept
         {
-            const int ignore_bits = config::get_analog_ignore_low_bits();
+            const int ignore_bits = pitar_config.get_analog_ignore_low_bits();
             detail::analog_mask = static_cast<std::uint16_t>((0xFFF >> ignore_bits) << ignore_bits);
         }
 

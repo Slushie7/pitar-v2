@@ -178,7 +178,7 @@ namespace ssd1681
         lgpio::GPIOChip gpio_chip;
         lgpio::Pin* pin_busy = nullptr;
         lgpio::Pin* pin_dc = nullptr;
-        lgpio::Pin* pin_res = nullptr;
+        lgpio::Pin* pin_res = nullptr;x;
 
         lgpio::SPIDevice spi_dev;
 
