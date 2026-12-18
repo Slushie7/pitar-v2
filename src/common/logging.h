@@ -1,6 +1,7 @@
 #pragma once
 #include "Lv2Log.hpp"
 #include "common/fmt.h"
+#include <chrono>
 #include <cstddef>
 #include <format>
 #include <iostream>
@@ -61,8 +62,8 @@ namespace pitar
 
             template <void (*LogFn)(const std::string&)> struct Lv2Logger
             {
-                const bool show_debug_info;
-                const bool debug_only;
+                const bool show_debug_info; // show the file name, line, and fn name
+                const bool debug_only;      // only print when PITAR_DEBUG is set
 
                 explicit Lv2Logger(bool show_debug_info_, bool debug_only_)
                     : show_debug_info(show_debug_info_), debug_only(debug_only_)
@@ -99,5 +100,56 @@ namespace pitar
         inline detail::Lv2Logger<pipedal::Lv2Log::warning> warning(false, false);
         inline detail::Lv2Logger<pipedal::Lv2Log::error> error(true, false);
         inline detail::Lv2Logger<pipedal::Lv2Log::info> debug(true, true);
+
+        // If the PITAR_DEBUG flag is set, creates a simple timer that logs the time elapsed between
+        // its creation and its stop() call. If `title` is empty, the calling function's name is
+        // used instead.
+        //
+        // If PITAR_DEBUG is not set, the compiler should optimize this away.
+        class DebugTimer
+        {
+            [[maybe_unused]] std::string_view title;
+            [[maybe_unused]] std::chrono::steady_clock::time_point start;
+
+        public:
+            // If the PITAR_DEBUG flag is set, creates a simple timer that logs the time elapsed
+            // between its creation and its stop() call. If `title` is empty, the calling function's
+            // name is used instead.
+            //
+            // If PITAR_DEBUG is not set, the compiler should optimize this away.
+            [[maybe_unused]] DebugTimer(
+                std::string_view title_ = "",
+                [[maybe_unused]] std::source_location loc = std::source_location::current())
+            {
+#ifdef PITAR_DEBUG
+                title = title_.length() ? title_ : fmt::short_fn(loc);
+                start = std::chrono::steady_clock::now();
+#endif
+            }
+
+            // If the PITAR_DEBUG flag is set, logs the time elapsed between the DebugTimer's
+            // creation and this call.
+            //
+            // If PITAR_DEBUG is not set, the compiler should optimize this away.
+            [[maybe_unused]] void stop(std::string_view message = "") const
+            {
+#ifdef PITAR_DEBUG
+                const auto dt = start - std::chrono::steady_clock::now();
+                const std::string prefix =
+                    message.length() ? std::format("{} ({})", title, message) : std::string(title);
+                if (dt < std::chrono::microseconds{1})
+                    debug("{}: {}", prefix,
+                          std::chrono::duration_cast<std::chrono::nanoseconds>(dt));
+                else if (dt < std::chrono::milliseconds{1})
+                    debug("{}: {}", prefix,
+                          std::chrono::duration_cast<std::chrono::microseconds>(dt));
+                else if (dt < std::chrono::seconds{1})
+                    debug("{}: {}", prefix,
+                          std::chrono::duration_cast<std::chrono::milliseconds>(dt));
+                else
+                    debug("{}: {}", prefix, std::chrono::duration_cast<std::chrono::seconds>(dt));
+#endif
+            }
+        };
     } // namespace logging
 } // namespace pitar

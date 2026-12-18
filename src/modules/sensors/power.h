@@ -69,6 +69,8 @@ namespace pitar
 
         inline std::optional<events::BatteryState> read_battery_state() noexcept
         {
+            logging::DebugTimer dbg_timer;
+
             using BatteryState = events::BatteryState;
             std::optional<BatteryState> current_read;
 
@@ -157,9 +159,12 @@ namespace pitar
                     }
 
                     current_read = BatteryState{charge_level, is_charging, time_rem};
+
+                    dbg_timer.stop("success");
                 }
                 catch (...)
                 {
+                    dbg_timer.stop("failure");
                     logging::error("MAX17048 fuel gauge could not be read ({})", fmt::ex_what());
                 }
 
@@ -173,6 +178,7 @@ namespace pitar
             }
             catch (...)
             {
+                dbg_timer.stop("failure");
                 logging::error("An unhandled exception occurred ({})", fmt::ex_what());
             }
 

@@ -71,6 +71,8 @@ namespace pitar
 
             bool blink_ok;
 
+            logging::DebugTimer dbg_timer;
+
             try
             {
                 write_led_sysfs("trigger", blink_speed.trigger);
@@ -83,12 +85,16 @@ namespace pitar
 
                 detail::current_blink_speed = blink_speed;
                 blink_ok = true;
+
+                dbg_timer.stop("success");
             }
             catch (...)
             {
                 logging::error("Failed to apply power LED blink speed \"{}\" ({})",
                                blink_speed.name, fmt::ex_what());
                 blink_ok = false;
+
+                dbg_timer.stop("failure");
             }
 
             if (blink_ok && !detail::last_blink_ok)

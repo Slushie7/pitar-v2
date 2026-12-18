@@ -12,6 +12,7 @@
 
 #include "common/fmt.h"
 #include "common/lgpioWrapper/lgpioWrapper.h"
+#include "common/logging.h"
 #include "fonts.h"
 #include "ssd1681.h"
 
@@ -484,6 +485,8 @@ namespace ssd1681
     void EPDDriver::display_partial(bool sleep_after,
                                     std::optional<std::chrono::milliseconds> timeout)
     {
+        pitar::logging::DebugTimer dbg_timer;
+
         // create a bit-packed buffer to send to the SSD1681
         auto packed = get_packed_buffer();
 
@@ -499,6 +502,8 @@ namespace ssd1681
 
         if (sleep_after)
             deepsleep();
+
+        dbg_timer.stop();
     }
 
     void EPDDriver::display(bool partial, bool sleep_after,
@@ -511,6 +516,8 @@ namespace ssd1681
 
         if (partial)
             return display_partial(sleep_after, display_timeout);
+
+        pitar::logging::DebugTimer dbg_timer;
 
         // create a bit-packed buffer to send to the SSD1681
         auto packed = get_packed_buffer();
@@ -526,6 +533,8 @@ namespace ssd1681
 
         if (sleep_after)
             deepsleep();
+
+        dbg_timer.stop();
     }
 
     int EPDDriver::clamp_x(const int x)

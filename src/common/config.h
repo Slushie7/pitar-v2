@@ -229,6 +229,8 @@ namespace pitar
                 // configuration is loaded. Bad lines are logged and skipped.
                 static bool try_load_config() noexcept
                 {
+                    logging::DebugTimer dbg_timer;
+
                     Config new_config;
                     bool success = false;
 
@@ -283,6 +285,8 @@ namespace pitar
                             {
                                 try
                                 {
+                                    // try to parse the current line; on error, log and continue
+
                                     // strip any comments
                                     if (std::size_t comment_pos = find_first_unescaped(line, '#');
                                         comment_pos != std::string::npos)
@@ -337,6 +341,8 @@ namespace pitar
                             // successfully loaded Pitar config
                             new_config = std::move(loaded_config);
                             success = true;
+
+                            dbg_timer.stop("success");
                         }
                         else
                         {
@@ -344,6 +350,8 @@ namespace pitar
                             const int err = errno; // save original errno before filesystem::exists
                             if (!std::filesystem::exists(io_config::CONFIG_PATH))
                             {
+                                dbg_timer.stop("no file");
+
                                 success = true;
                                 logging::info("No Pitar config file found at {} - using default "
                                               "configuration",
@@ -355,6 +363,8 @@ namespace pitar
                     }
                     catch (...)
                     {
+                        dbg_timer.stop("failure");
+
                         logging::error(
                             "Failed to load config file at {} ({}) - using default configuration",
                             io_config::CONFIG_PATH.c_str(), fmt::ex_what());
