@@ -99,13 +99,7 @@ def _patch_pipedalmodel_cpp(is_test: bool, debug_flag: bool) -> None:
                 'GetAdminClient().RequestShutdown(restart);',
                 'return GetAdminClient().RequestShutdown(restart);',
             )
-            rs.prepend_code(
-                r'}\Z',  # last curly brace in the function definition
-                '\nreturn true;',
-                indent=4,
-                find_mode='re',
-                re_flags=0,
-            )
+            rs.add_to_end('\nreturn true;')
 
 
 def _patch_proj_cmakelists(test: bool, debug_flag: bool) -> None:
