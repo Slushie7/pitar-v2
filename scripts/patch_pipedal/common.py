@@ -8,7 +8,7 @@ type SubMode = Literal['str', 'lambda']
 type SourceType = Literal['cpp', 'cmake', 'shell']
 type Action = Literal['replace', 'prepend', 'append']
 type WhichLine = Literal['first', 'last']
-type PatchFunction = Callable[[bool], None]
+type PatchFunction = Callable[[bool, bool], None]
 
 
 class ArgumentError(Exception):

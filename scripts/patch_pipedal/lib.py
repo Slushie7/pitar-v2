@@ -628,9 +628,9 @@ def copy_files_and_folders(src_paths: Iterable[Path], dest_dir: Path) -> None:
             sys.exit(1)
 
 
-def try_patches(group_name: str, patches: Iterable[PatchFunction], is_test: bool) -> bool:
-    def try_patch(patch: Callable[[bool], None], is_test: bool) -> None:
-        patch(is_test)
+def try_patches(group_name: str, patches: Iterable[PatchFunction], is_test: bool, debug_flag: bool) -> bool:
+    def try_patch(patch: PatchFunction, is_test: bool, debug_flag: bool) -> None:
+        patch(is_test, debug_flag)
         if is_test:
             raise PatchSuccess('Can be applied')
         else:
@@ -639,7 +639,7 @@ def try_patches(group_name: str, patches: Iterable[PatchFunction], is_test: bool
     patched = True
     for patch in patches:
         try:
-            try_patch(patch, is_test=is_test)
+            try_patch(patch, is_test=is_test, debug_flag=debug_flag)
         except (PatchAbort, PatchSuccess) as e:
             print(f'  {group_name} Patch {patch.__name__}: {e}')
             if not isinstance(e, PatchSuccess):

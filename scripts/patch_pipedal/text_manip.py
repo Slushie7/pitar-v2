@@ -1,6 +1,7 @@
 import bisect
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 from .common import Action, CodeNotFound, CountMismatch, PatchAbort, ReMode, SourceType, WhichLine
 
@@ -484,3 +485,27 @@ def find_include_insert_pos(text: str) -> tuple[int, str]:
             return pos, indent
 
     raise CodeNotFound('#include before any code, outside every #if section and brace')
+
+
+def pretty_list(items: Iterable[Any], conjunction: str = 'and', truncate: int | None = None, quotes: str = '"') -> str:
+    """Returns a comma-separated string containing the string representation of the given items with each item
+    surrounded by `quotes` and truncated with an ellipsis if `truncate` is set. The last item is separated from the
+    others with `conjunction`."""
+
+    def truncate_and_quote(item: Any) -> str:
+        """Returns the string representation of `item`, surrounded by `quotes`, truncated with an ellipsis if
+        `truncate` is set"""
+        s = f'{item}'
+        if truncate is None or len(s) < truncate:
+            return f'{quotes}{s}{quotes}'
+        max_len = max(0, truncate - 3)  # string+ellipsis must be <= truncate
+        return f'{quotes}{s[:max_len]}...{quotes}'
+
+    values: list[str] = [truncate_and_quote(item) for item in items]
+    if not values:
+        return ''
+    if len(values) == 1:
+        return f'{quotes}{values[0]}{quotes}'
+    if len(values) == 2:
+        return f'{quotes}{values[0]}{quotes} and {quotes}{values[1]}{quotes}'
+    return ', '.join(values[:-1]) + f', {conjunction} {values[-1]}'

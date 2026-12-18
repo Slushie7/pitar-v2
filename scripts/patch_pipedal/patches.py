@@ -12,12 +12,13 @@ from .lib import (
     read_version_from_cpp,
     try_patches,
 )
+from .text_manip import pretty_list
 
 PITAR_SRC_DIR = Path('~/pitar-v2/src').expanduser()
 PIPEDAL_DIR = Path('~/pipedal').expanduser()
 
 
-def _patch_alsadriver(is_test: bool) -> None:
+def _patch_alsadriver(is_test: bool, debug_flag: bool) -> None:
     """Adds required header and adds differential audio processing"""
 
     with SourceFile(PIPEDAL_DIR / 'src/AlsaDriver.cpp', is_test, 'cpp') as file:
@@ -30,7 +31,7 @@ def _patch_alsadriver(is_test: bool) -> None:
             )
 
 
-def _patch_pipedalmodel_hpp(is_test: bool) -> None:
+def _patch_pipedalmodel_hpp(is_test: bool, debug_flag: bool) -> None:
     with SourceFile(PIPEDAL_DIR / 'src/PiPedalModel.hpp', is_test, 'cpp') as file:
         file.replace_code(
             'void RequestShutdown(bool restart);',
@@ -38,7 +39,7 @@ def _patch_pipedalmodel_hpp(is_test: bool) -> None:
         )
 
 
-def _patch_pipedalmodel_cpp(is_test: bool) -> None:
+def _patch_pipedalmodel_cpp(is_test: bool, debug_flag: bool) -> None:
     """Adds required header, Pitar's hooks (start, close, pedalboard and update status changes), and makes
     RequestShutdown report whether the request was sent"""
 
@@ -107,7 +108,7 @@ def _patch_pipedalmodel_cpp(is_test: bool) -> None:
             )
 
 
-def _patch_proj_cmakelists(test: bool) -> None:
+def _patch_proj_cmakelists(test: bool, debug_flag: bool) -> None:
     """Adds the Cortex-A76 compiler flag (arm64 builds) and '.Pitar' to PiPedal's DISPLAY_VERSION"""
 
     with SourceFile(PIPEDAL_DIR / 'CMakeLists.txt', test, 'cmake') as file:
@@ -129,12 +130,19 @@ endif()""",
         )
 
 
-def _patch_src_cmakelists(test: bool) -> None:
+def _patch_src_cmakelists(test: bool, debug_flag: bool) -> None:
     """Adds Pitar's source files and lgpio to src/CMakeLists.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'src/CMakeLists.txt', test, 'cmake') as file:
         # configure common/pitarVersion.h and create PITAR_SOURCES cmake variable
         SET_PPS = re.escape('set (PIPEDAL_SOURCES') + r'\s*$'
+
+        if debug_flag:
+            file.prepend_code(
+                SET_PPS,
+                'add_compile_definitions("PITAR_DEBUG")\n',
+            )
+
         file.prepend_code(
             SET_PPS,
             """configure_file(common/pitarVersion.h.in common/pitarVersion.h @ONLY)
@@ -223,21 +231,21 @@ if [ -d /etc/pitar ] && [ ! -e /etc/pitar/config.txt ]; then
 fi"""
 
 
-def _patch_postinst(test: bool) -> None:
+def _patch_postinst(test: bool, debug_flag: bool) -> None:
     """Makes the .deb's postinst create /etc/pitar and an empty /etc/pitar/config.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'debian/postinst', test, 'shell') as file:
         file.append_code('/usr/bin/pipedalconfig --install', _etc_pitar_setup())
 
 
-def _patch_install_sh(test: bool) -> None:
+def _patch_install_sh(test: bool, debug_flag: bool) -> None:
     """Makes install.sh create /etc/pitar and an empty /etc/pitar/config.txt"""
 
     with SourceFile(PIPEDAL_DIR / 'install.sh', test, 'shell') as file:
         file.append_code('sudo /usr/bin/pipedalconfig --install', _etc_pitar_setup('sudo '))
 
 
-def _patch_curl_cpp(test: bool) -> None:
+def _patch_curl_cpp(test: bool, debug_flag: bool) -> None:
     """Patch exit and execv calls that could cause PiPedal to hang indefinitely after forking"""
 
     with SourceFile(PIPEDAL_DIR / 'src/Curl.cpp', test, 'cpp') as file:
@@ -248,7 +256,7 @@ def _patch_curl_cpp(test: bool) -> None:
             ce.replace_code('exit(EXIT_FAILURE);', '_exit(EXIT_FAILURE);', count=3)
 
 
-def _patch_sysexec_cpp(test: bool) -> None:
+def _patch_sysexec_cpp(test: bool, debug_flag: bool) -> None:
     """Patch exit call that could cause PiPedal to hang indefinitely after forking"""
 
     with SourceFile(PIPEDAL_DIR / 'PiPedalCommon/src/SysExec.cpp', test, 'cpp') as file:
@@ -269,24 +277,28 @@ def patch_pipedal(*args) -> None:
         return dir_path
 
     # parse args
-    args = [str(arg) for arg in args]
+    parsed_args = [str(arg) for arg in args]
 
-    # extract the -dry flag from args
-    dry_run: bool = False
-    if '-dry' in args:
-        dry_run = True
-        args = [arg for arg in args if arg != '-dry']
+    def extract_flag(flag: str) -> bool:
+        if flag in parsed_args:
+            parsed_args.remove(flag)
+            return True
+        return False
+
+    # extract flags from args
+    dry_run = extract_flag('-dry')
+    set_pitar_debug = extract_flag('-set-pitar-debug')
 
     global PITAR_SRC_DIR, PIPEDAL_DIR
-    if not args:
+    if not parsed_args:
         # use default dir paths
         PITAR_SRC_DIR = Path('~/pitar-v2/src').expanduser()
         PIPEDAL_DIR = Path('~/pipedal').expanduser()
-    elif len(args) == 2:
-        PITAR_SRC_DIR = parse_dir('pitar-src-dir', args[0])
-        PIPEDAL_DIR = parse_dir('pipedal-dir', args[1])
+    elif len(parsed_args) == 2:
+        PITAR_SRC_DIR = parse_dir('pitar-src-dir', parsed_args[0])
+        PIPEDAL_DIR = parse_dir('pipedal-dir', parsed_args[1])
     else:
-        raise ArgumentError('Invalid argument count')
+        raise ArgumentError(f'Invalid argument count ({len(parsed_args)}). Args are {pretty_list(parsed_args)}')
 
     try:
         PIPEDAL_VERSION = read_cmake_project_version(PIPEDAL_DIR / 'CMakeLists.txt')
@@ -350,8 +362,8 @@ def patch_pipedal(*args) -> None:
 
     print('Checking PiPedal source file patchability:')
 
-    try_patches('Optional', optional, is_test=True)
-    if not try_patches('Mandatory', mandatory, is_test=True):
+    try_patches('Optional', optional, is_test=True, debug_flag=set_pitar_debug)
+    if not try_patches('Mandatory', mandatory, is_test=True, debug_flag=set_pitar_debug):
         print(
             f"""\nOne or more mandatory Pitar patches would not succeed. No new patches were applied.
 
@@ -375,8 +387,8 @@ And then try patching again.
         copy_files_and_folders(copy_to_src, PIPEDAL_DIR / 'src')
 
         print("\nApplying Pitar's patches to PiPedal's source files:")
-        try_patches('Optional', optional, is_test=False)
-        if not try_patches('Mandatory', mandatory, is_test=False):
+        try_patches('Optional', optional, is_test=False, debug_flag=set_pitar_debug)
+        if not try_patches('Mandatory', mandatory, is_test=False, debug_flag=set_pitar_debug):
             print('\nOne or more patches failed to apply.')
             sys.exit(1)
 

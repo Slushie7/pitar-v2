@@ -18,10 +18,12 @@ usage() { echo "Usage: $(basename "$0") [--patch-only] [--cross]"; }
 
 PATCH_ONLY=false
 CROSS=false
+PITAR_DEBUG=false
 for arg in "$@"; do
     case "$arg" in
         --patch-only) PATCH_ONLY=true ;;
         --cross) CROSS=true ;;
+        --pitar-debug) PITAR_DEBUG=true ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Error: unknown option '$arg'" >&2; usage >&2; exit 2 ;;
     esac
