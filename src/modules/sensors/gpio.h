@@ -455,42 +455,56 @@ namespace pitar
 
                 void poll_channels() noexcept
                 {
-                    std::unique_lock lock(gpio_mtx);
-
-                    auto do_update_channels = [&lock]<typename R>(R& channels)
-                        requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
+                    try
                     {
-                        for (auto& ch : channels)
-                        {
-                            try
-                            {
-                                ch.update_state(lock);
-                            }
-                            catch (...)
-                            {
-                                logging::error("Failed to update state for {} {} ({})",
-                                               ch.class_name(), ch.name, fmt::ex_what());
-                            }
-                        }
-                    };
+                        std::unique_lock lock(gpio_mtx);
 
-                    do_update_channels(buttons);
-                    do_update_channels(potentiometers);
+                        auto do_update_channels = [&lock]<typename R>(R& channels)
+                            requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
+                        {
+                            for (auto& ch : channels)
+                            {
+                                try
+                                {
+                                    ch.update_state(lock);
+                                }
+                                catch (...)
+                                {
+                                    logging::error("Failed to update state for {} {} ({})",
+                                                   ch.class_name(), ch.name, fmt::ex_what());
+                                }
+                            }
+                        };
+
+                        do_update_channels(buttons);
+                        do_update_channels(potentiometers);
+                    }
+                    catch (...)
+                    {
+                        logging::error("Failed to poll GPIO channels ({})", fmt::ex_what());
+                    }
                 }
 
                 void reset_channels() noexcept
                 {
-                    std::unique_lock lock(gpio_mtx);
-
-                    auto do_reset_channels = [&lock]<typename R>(R& channels)
-                        requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
+                    try
                     {
-                        for (auto& ch : channels)
-                            ch.reset_state(lock);
-                    };
+                        std::unique_lock lock(gpio_mtx);
 
-                    do_reset_channels(buttons);
-                    do_reset_channels(potentiometers);
+                        auto do_reset_channels = [&lock]<typename R>(R& channels)
+                            requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
+                        {
+                            for (auto& ch : channels)
+                                ch.reset_state(lock);
+                        };
+
+                        do_reset_channels(buttons);
+                        do_reset_channels(potentiometers);
+                    }
+                    catch (...)
+                    {
+                        logging::error("Failed to reset GPIO channels ({})", fmt::ex_what());
+                    }
                 }
             };
 

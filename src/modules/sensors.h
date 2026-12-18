@@ -77,24 +77,31 @@ namespace pitar
 
         inline void init() noexcept
         {
-            std::lock_guard lock(detail::sensors_mtx);
-
-            if (detail::initialized || detail::teardown_requested)
-                return;
-
-            gpio::init();
-            power::init();
-
             try
             {
-                detail::sensors_thread = std::thread(detail::worker_fn);
-                // initial poll is done here on the caller's thread (PiPedal) so Pitar's worker
-                // thread starts out with correct sensor data in the event queue
-                detail::poll_sensors();
+                std::lock_guard lock(detail::sensors_mtx);
+
+                if (detail::initialized || detail::teardown_requested)
+                    return;
+
+                gpio::init();
+                power::init();
+
+                try
+                {
+                    detail::sensors_thread = std::thread(detail::worker_fn);
+                    // initial poll is done here on the caller's thread (PiPedal) so Pitar's worker
+                    // thread starts out with correct sensor data in the event queue
+                    detail::poll_sensors();
+                }
+                catch (...)
+                {
+                    logging::error("failed to start worker thread ({})", fmt::ex_what());
+                }
             }
             catch (...)
             {
-                logging::error("Failed to start worker thread ({})", fmt::ex_what());
+                logging::error("Sensors init failed ({})", fmt::ex_what());
             }
         }
 
