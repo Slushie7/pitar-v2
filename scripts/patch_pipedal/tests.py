@@ -1355,23 +1355,27 @@ def patch_pipedal_reports_unreadable_versions() -> None:
 
 @_test
 def try_patches_results() -> None:
-    def ok(is_test: bool) -> None:
+    def ok(is_test: bool, debug_flag: bool) -> None:
         pass
 
-    def aborts(is_test: bool) -> None:
+    def aborts(is_test: bool, debug_flag: bool) -> None:
         raise PatchAbort('nope')
 
-    def already(is_test: bool) -> None:
+    def already(is_test: bool, debug_flag: bool) -> None:
         raise PatchNotNeeded(Path('x.cpp'))
 
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        _true('all good', try_patches('G', [ok, already], True))
-        _true('one abort fails the group', not try_patches('G', [ok, aborts], False))
-    text = out.getvalue()
-    _true('dry run wording', 'Patch ok: Can be applied' in text)
-    _true('real run wording', 'Patch ok: Successful' in text)
-    _true('already patched counts as success', 'is already patched' in text)
+    for pitar_debug in False, True:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _true(f'all good (PITAR_DEBUG={pitar_debug})', try_patches('G', [ok, already], True, pitar_debug))
+            _true(
+                f'one abort fails the group (PITAR_DEBUG={pitar_debug})',
+                not try_patches('G', [ok, aborts], False, pitar_debug),
+            )
+        text = out.getvalue()
+        _true(f'dry run wording (PITAR_DEBUG={pitar_debug})', 'Patch ok: Can be applied' in text)
+        _true(f'real run wording (PITAR_DEBUG={pitar_debug})', 'Patch ok: Successful' in text)
+        _true(f'already patched counts as success (PITAR_DEBUG={pitar_debug})', 'is already patched' in text)
 
 
 # ================================================================================================
@@ -1431,17 +1435,7 @@ EXPECT_AFTER_PATCH = {
     ],
 }
 
-MANDATORY = [
-    patches._patch_alsadriver,
-    patches._patch_pipedalmodel_hpp,
-    patches._patch_pipedalmodel_cpp,
-    patches._patch_proj_cmakelists,
-    patches._patch_src_cmakelists,
-    patches._patch_postinst,
-    patches._patch_install_sh,
-    patches._patch_curl_cpp,
-    patches._patch_sysexec_cpp,
-]
+MANDATORY = tuple(patches.MANDATORY)
 
 _TREE: dict[str, Path] = {}
 
@@ -1452,11 +1446,11 @@ def _copy_pipedal(dest: Path) -> None:
         shutil.copy2(_TREE['pipedal'] / rel, dest / rel)
 
 
-def _run_patches(dest: Path, is_test: bool) -> tuple[bool, str]:
+def _run_patches(dest: Path, is_test: bool, pitar_debug: bool) -> tuple[bool, str]:
     patches.PIPEDAL_DIR = dest
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        ok = try_patches('Mandatory', MANDATORY, is_test)
+        ok = try_patches('Mandatory', MANDATORY, is_test, pitar_debug)
     return ok, out.getvalue()
 
 
@@ -1469,53 +1463,77 @@ def _tree_test(fn: Callable[[], None]) -> Callable[[], None]:
 @_tree_test
 def tree_patch_applies_once() -> None:
     load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
-    with tempfile.TemporaryDirectory() as d:
-        dest = Path(d)
-        _copy_pipedal(dest)
-        before = {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
-        ok, out = _run_patches(dest, True)
-        _true(f'dry run succeeds\n{out}', ok)
-        _true('dry run changed nothing', all((dest / r).read_text() == before[r] for r in PIPEDAL_FILES))
-        ok, out = _run_patches(dest, False)
-        _true(f'patch succeeds\n{out}', ok)
-        for rel, checks in EXPECT_AFTER_PATCH.items():
-            text = (dest / rel).read_text()
-            _true(f'{rel} has the marker', lib.PATCH_CPP_COMMENT in text or lib.PATCH_CMAKE_COMMENT in text)
-            for needle, n in checks:
-                _eq(f'{rel}: occurrences of {needle!r}', text.count(needle), n)
-        after = {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
-        ok, out = _run_patches(dest, False)
-        _true(f'second run succeeds\n{out}', ok)
-        _true('second run reports already patched', out.count('is already patched') == len(MANDATORY))
-        _true('second run changed nothing', all((dest / r).read_text() == after[r] for r in PIPEDAL_FILES))
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            _copy_pipedal(dest)
+            before = {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
+            ok, out = _run_patches(dest, True, pitar_debug)
+            _true(f'dry run succeeds (PITAR_DEBUG={pitar_debug})\n{out}', ok)
+            _true(
+                f'dry run changed nothing (PITAR_DEBUG={pitar_debug})',
+                all((dest / r).read_text() == before[r] for r in PIPEDAL_FILES),
+            )
+            ok, out = _run_patches(dest, False, pitar_debug)
+            _true(f'patch succeeds (PITAR_DEBUG={pitar_debug})\n{out}', ok)
+            for rel, checks in EXPECT_AFTER_PATCH.items():
+                text = (dest / rel).read_text()
+                _true(
+                    f'{rel} has the marker (PITAR_DEBUG={pitar_debug})',
+                    lib.PATCH_CPP_COMMENT in text or lib.PATCH_CMAKE_COMMENT in text,
+                )
+                for needle, n in checks:
+                    _eq(f'{rel}: occurrences of {needle!r} (PITAR_DEBUG={pitar_debug})', text.count(needle), n)
+            after = {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
+            ok, out = _run_patches(dest, False, pitar_debug)
+            _true(f'second run succeeds (PITAR_DEBUG={pitar_debug})\n{out}', ok)
+            _true(
+                f'second run reports already patched (PITAR_DEBUG={pitar_debug})',
+                out.count('is already patched') == len(MANDATORY),
+            )
+            _true(
+                f'second run changed nothing (PITAR_DEBUG={pitar_debug})',
+                all((dest / r).read_text() == after[r] for r in PIPEDAL_FILES),
+            )
 
 
 @_test
 @_tree_test
 def tree_refuses_other_version() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        dest = Path(d)
-        _copy_pipedal(dest)
-        set_version('PITAR_VERSION', '0.0.1')
-        _run_patches(dest, False)
-        patched = {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
-        set_version('PITAR_VERSION', '0.0.2')
-        ok, out = _run_patches(dest, True)
-        _true('a tree patched by another version is refused', not ok and 'outdated patch version' in out)
-        _true('and left alone', all((dest / r).read_text() == patched[r] for r in PIPEDAL_FILES))
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            _copy_pipedal(dest)
+            set_version('PITAR_VERSION', '0.0.1')
+            _run_patches(dest, False, pitar_debug)
+            patched = {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
+            set_version('PITAR_VERSION', '0.0.2')
+            ok, out = _run_patches(dest, True, pitar_debug)
+            _true(
+                f'a tree patched by another version is refused (PITAR_DEBUG={pitar_debug})',
+                not ok and 'outdated patch version' in out,
+            )
+            _true(
+                f'and left alone (PITAR_DEBUG={pitar_debug})',
+                all((dest / r).read_text() == patched[r] for r in PIPEDAL_FILES),
+            )
 
 
 @_test
 @_tree_test
 def tree_refuses_missing_site() -> None:
     load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
-    with tempfile.TemporaryDirectory() as d:
-        dest = Path(d)
-        _copy_pipedal(dest)
-        f = dest / 'src/AlsaDriver.cpp'
-        f.write_text(f.read_text().replace('(this->*copyInputFn)(framesRead);', '(this->*copyInputFn)(n);'))
-        ok, out = _run_patches(dest, True)
-        _true('missing injection site refused', not ok and '_patch_alsadriver: FAILED' in out)
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d)
+            _copy_pipedal(dest)
+            f = dest / 'src/AlsaDriver.cpp'
+            f.write_text(f.read_text().replace('(this->*copyInputFn)(framesRead);', '(this->*copyInputFn)(n);'))
+            ok, out = _run_patches(dest, True, pitar_debug)
+            _true(
+                f'missing injection site refused (PITAR_DEBUG={pitar_debug})',
+                not ok and '_patch_alsadriver: FAILED' in out,
+            )
 
 
 def _patch_pipedal_output(pipedal_dir: Path) -> str:
@@ -1569,11 +1587,11 @@ def tree_refusal_message_react_config() -> None:
         _true('restore steps include ./react-config', './react-config' in out)
 
 
-def _patched_copy(dest: Path) -> dict[str, str]:
+def _patched_copy(dest: Path, pitar_debug: bool) -> dict[str, str]:
     """Patches a copy of the PiPedal files in dest and returns their texts."""
     load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
     _copy_pipedal(dest)
-    ok, out = _run_patches(dest, False)
+    ok, out = _run_patches(dest, False, pitar_debug)
     _true(f'patch succeeds\n{out}', ok)
     return {rel: (dest / rel).read_text() for rel in PIPEDAL_FILES}
 
@@ -1581,12 +1599,16 @@ def _patched_copy(dest: Path) -> dict[str, str]:
 @_test
 @_tree_test
 def tree_shell_scripts_keep_their_shebang() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        texts = _patched_copy(Path(d))
-        for rel in ('install.sh', 'debian/postinst'):
-            first = texts[rel].split('\n', 1)[0]
-            _true(f'{rel} still starts with its #! line (got {first!r})', first.startswith('#!'))
-            _true(f'{rel} has the marker', lib.PATCH_SHELL_COMMENT in texts[rel])
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            texts = _patched_copy(Path(d), pitar_debug)
+            for rel in ('install.sh', 'debian/postinst'):
+                first = texts[rel].split('\n', 1)[0]
+                _true(
+                    f'{rel} still starts with its #! line (got {first!r}) (PITAR_DEBUG={pitar_debug})',
+                    first.startswith('#!'),
+                )
+                _true(f'{rel} has the marker (PITAR_DEBUG={pitar_debug})', lib.PATCH_SHELL_COMMENT in texts[rel])
 
 
 @_test
@@ -1594,50 +1616,62 @@ def tree_shell_scripts_keep_their_shebang() -> None:
 def tree_shell_scripts_parse() -> None:
     bash = shutil.which('bash')
     _true('bash is installed', bash is not None)
-    with tempfile.TemporaryDirectory() as d:
-        _patched_copy(Path(d))
-        for rel in ('install.sh', 'debian/postinst'):
-            r = subprocess.run([bash or 'bash', '-n', str(Path(d) / rel)], check=False, capture_output=True, text=True)
-            _eq(f'bash -n {rel}: {r.stderr.strip()}', r.returncode, 0)
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            _patched_copy(Path(d), pitar_debug)
+            for rel in ('install.sh', 'debian/postinst'):
+                r = subprocess.run(
+                    [bash or 'bash', '-n', str(Path(d) / rel)], check=False, capture_output=True, text=True
+                )
+                _eq(f'bash -n {rel}: {r.stderr.strip()} (PITAR_DEBUG={pitar_debug})', r.returncode, 0)
 
 
 @_test
 @_tree_test
 def tree_cpu_flag_after_project() -> None:
     # -mcpu must come after project(): before it, CMAKE_SYSTEM_PROCESSOR isn't set yet
-    with tempfile.TemporaryDirectory() as d:
-        text = _patched_copy(Path(d))['CMakeLists.txt']
-        project, _, _ = extract_function_def(
-            'cmake', text, 'project(', braces='()', fn_header_ends_with_opening_brace=True
-        )
-        _true('the -mcpu block comes after project(...)', text.index(project) + len(project) < text.index('-mcpu'))
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            text = _patched_copy(Path(d), pitar_debug)['CMakeLists.txt']
+            project, _, _ = extract_function_def(
+                'cmake', text, 'project(', braces='()', fn_header_ends_with_opening_brace=True
+            )
+            _true(
+                f'the -mcpu block comes after project(...) (PITAR_DEBUG={pitar_debug})',
+                text.index(project) + len(project) < text.index('-mcpu'),
+            )
 
 
 @_test
 @_tree_test
 def tree_includes_before_their_first_use() -> None:
-    with tempfile.TemporaryDirectory() as d:
-        texts = _patched_copy(Path(d))
-        for rel, include in (
-            ('src/PiPedalModel.cpp', '#include "pitar.h"'),
-            ('src/AlsaDriver.cpp', '#include "audio/pitarAudio.h"'),
-        ):
-            text = texts[rel]
-            _true(f'{rel}: {include} before the first pitar::', text.index(include) < text.index('pitar::'))
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            texts = _patched_copy(Path(d), pitar_debug)
+            for rel, include in (
+                ('src/PiPedalModel.cpp', '#include "pitar.h"'),
+                ('src/AlsaDriver.cpp', '#include "audio/pitarAudio.h"'),
+            ):
+                text = texts[rel]
+                _true(
+                    f'{rel}: {include} before the first pitar:: (PITAR_DEBUG={pitar_debug})',
+                    text.index(include) < text.index('pitar::'),
+                )
 
 
 @_test
 @_tree_test
 def tree_pitar_sources_exist() -> None:
     # every file in PITAR_SOURCES must be in Pitar's src dir, or PiPedal's CMake configure fails
-    with tempfile.TemporaryDirectory() as d:
-        text = _patched_copy(Path(d))['src/CMakeLists.txt']
-        m = re.search(r'^set \(PITAR_SOURCES\s(.*?)\)', text, re.MULTILINE | re.DOTALL)
-        _true('PITAR_SOURCES is set', m is not None)
-        listed = m.group(1).split() if m else []
-        missing = [f for f in listed if not (_TREE['pitar'] / f).is_file()]
-        _true(f'PITAR_SOURCES lists {len(listed)} files', len(listed) > 0)
-        _eq("files in PITAR_SOURCES that aren't in Pitar's src dir", missing, [])
+    for pitar_debug in False, True:
+        with tempfile.TemporaryDirectory() as d:
+            text = _patched_copy(Path(d), pitar_debug)['src/CMakeLists.txt']
+            m = re.search(r'^set \(PITAR_SOURCES\s(.*?)\)', text, re.MULTILINE | re.DOTALL)
+            _true(f'PITAR_SOURCES is set (PITAR_DEBUG={pitar_debug})', m is not None)
+            listed = m.group(1).split() if m else []
+            missing = [f for f in listed if not (_TREE['pitar'] / f).is_file()]
+            _true(f'PITAR_SOURCES lists {len(listed)} files (PITAR_DEBUG={pitar_debug})', len(listed) > 0)
+            _eq(f"files in PITAR_SOURCES that aren't in Pitar's src dir (PITAR_DEBUG={pitar_debug})", missing, [])
 
 
 # ================================================================================================

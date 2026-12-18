@@ -13,14 +13,14 @@ def print_help() -> None:
 
 
 COMMANDS: dict[str, tuple[Callable, str, str]] = {
-    'help': (print_help, '', "Display patch_pipedal's usage instructions"),
-    'patch': (patch_pipedal, '[<pitar-src-dir> <pipedal-dir>] [-dry]', "Patch PiPedal's source files"),
-    'test': (
+    '-help': (print_help, '', "Display patch_pipedal's usage instructions"),
+    '-patch': (patch_pipedal, '[<pitar-src-dir> <pipedal-dir>] [-dry] [-pitar-debug]', "Patch PiPedal's source files"),
+    '-test': (
         lambda *args: patch_pipedal(*args + ('-dry',)),
         '[<pitar-src-dir> <pipedal-dir>]',
         "Check patchability of PiPedal's source files",
     ),
-    'lib-test': (run_lib_test, '', "Run patch_pipedal's internal tests"),
+    '-lib-test': (run_lib_test, '', "Run patch_pipedal's internal tests"),
 }
 
 try:
@@ -29,8 +29,9 @@ try:
             print_help()
             sys.exit(0)
 
-        cmd = sys.argv[1].lower().removeprefix('-')
-        args = sys.argv[2:]
+        args = sys.argv[1].lower().split(' ')
+        cmd = args[0]
+        args = args[1:]
 
         if command_data := COMMANDS.get(cmd):
             command = command_data[0]

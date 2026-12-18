@@ -141,6 +141,8 @@ def _patch_src_cmakelists(test: bool, debug_flag: bool) -> None:
             file.prepend_code(
                 SET_PPS,
                 'add_compile_definitions("PITAR_DEBUG")\n',
+                find_mode='re',
+                re_flags=re.MULTILINE,
             )
 
         file.prepend_code(
@@ -267,6 +269,31 @@ def _patch_sysexec_cpp(test: bool, debug_flag: bool) -> None:
             )
 
 
+OPTIONAL: tuple[PatchFunction, ...] = ()
+MANDATORY: tuple[PatchFunction, ...] = (
+    _patch_alsadriver,
+    _patch_pipedalmodel_hpp,
+    _patch_pipedalmodel_cpp,
+    _patch_proj_cmakelists,
+    _patch_src_cmakelists,
+    _patch_postinst,
+    _patch_install_sh,
+    _patch_curl_cpp,
+    _patch_sysexec_cpp,
+)
+
+COPY_TO_SRC: tuple[Path, ...] = tuple(
+    PITAR_SRC_DIR / src
+    for src in [
+        'pitar.cpp',
+        'pitar.h',
+        'audio',
+        'common',
+        'modules',
+    ]
+)
+
+
 def patch_pipedal(*args) -> None:
     def parse_dir(arg_name: str, dir_str: str) -> Path:
         dir_path = Path(dir_str).expanduser()
@@ -286,8 +313,8 @@ def patch_pipedal(*args) -> None:
         return False
 
     # extract flags from args
-    dry_run = extract_flag('-dry')
-    set_pitar_debug = extract_flag('-set-pitar-debug')
+    DRY_RUN = extract_flag('-dry')
+    PITAR_DEBUG = extract_flag('-pitar-debug')
 
     global PITAR_SRC_DIR, PIPEDAL_DIR
     if not parsed_args:
@@ -319,7 +346,9 @@ def patch_pipedal(*args) -> None:
     print(f'{PIPEDAL_VERSION = }')
     print(f'{PITAR_TESTED_AGAINST = }')
     print(f'{PITAR_SRC_DIR = }')
-    print(f'{PITAR_VERSION = }\n')
+    print(f'{PITAR_VERSION = }')
+    print(f'{PITAR_DEBUG = }')
+    print(f'{DRY_RUN = }\n')
 
     if PIPEDAL_VERSION != PITAR_TESTED_AGAINST:
         print('=' * 80)
@@ -328,7 +357,7 @@ def patch_pipedal(*args) -> None:
         )
         print('=' * 80)
         print()
-        if not dry_run:
+        if not DRY_RUN:
             try:
                 answer = input('Continue anyway? [y/N]: ')
             except EOFError:  # no terminal to ask (stdin closed or redirected)
@@ -336,34 +365,10 @@ def patch_pipedal(*args) -> None:
             if answer.lower().strip() != 'y':
                 sys.exit(1)
 
-    optional: list[PatchFunction] = []
-    mandatory: list[PatchFunction] = [
-        _patch_alsadriver,
-        _patch_pipedalmodel_hpp,
-        _patch_pipedalmodel_cpp,
-        _patch_proj_cmakelists,
-        _patch_src_cmakelists,
-        _patch_postinst,
-        _patch_install_sh,
-        _patch_curl_cpp,
-        _patch_sysexec_cpp,
-    ]
-
-    copy_to_src: list[Path] = [
-        PITAR_SRC_DIR / src
-        for src in [
-            'pitar.cpp',
-            'pitar.h',
-            'audio',
-            'common',
-            'modules',
-        ]
-    ]
-
     print('Checking PiPedal source file patchability:')
 
-    try_patches('Optional', optional, is_test=True, debug_flag=set_pitar_debug)
-    if not try_patches('Mandatory', mandatory, is_test=True, debug_flag=set_pitar_debug):
+    try_patches('Optional', OPTIONAL, is_test=True, debug_flag=PITAR_DEBUG)
+    if not try_patches('Mandatory', MANDATORY, is_test=True, debug_flag=PITAR_DEBUG):
         print(
             f"""\nOne or more mandatory Pitar patches would not succeed. No new patches were applied.
 
@@ -380,15 +385,15 @@ And then try patching again.
         )
         sys.exit(1)
 
-    if dry_run:
+    if DRY_RUN:
         print('\nAll patches would be successful')
     else:
         print('\nCopying Pitar source files into PiPedal src dir:')
-        copy_files_and_folders(copy_to_src, PIPEDAL_DIR / 'src')
+        copy_files_and_folders(COPY_TO_SRC, PIPEDAL_DIR / 'src')
 
         print("\nApplying Pitar's patches to PiPedal's source files:")
-        try_patches('Optional', optional, is_test=False, debug_flag=set_pitar_debug)
-        if not try_patches('Mandatory', mandatory, is_test=False, debug_flag=set_pitar_debug):
+        try_patches('Optional', OPTIONAL, is_test=False, debug_flag=PITAR_DEBUG)
+        if not try_patches('Mandatory', MANDATORY, is_test=False, debug_flag=PITAR_DEBUG):
             print('\nOne or more patches failed to apply.')
             sys.exit(1)
 

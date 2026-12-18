@@ -35,6 +35,9 @@ PITAR_DIR="$HOME/pitar-v2"
 # word makes python3 look for a file with that whole name, and the patch step always fails.
 PATCH_SCRIPT="$PITAR_DIR/scripts/patch_pipedal.py"
 PATCH_CMD="-patch"
+if [[ "$PITAR_DEBUG" == "true" ]]; then
+    PATCH_CMD+=" -pitar-debug"
+fi
 REMOTE="origin"        # the rerdavies/pipedal remote
 TAG_PATTERN="v*"       # release tags look like v2.0.111
 TOOLCHAIN_FILE="$PITAR_DIR/scripts/cmake/aarch64-rpi5.cmake"
