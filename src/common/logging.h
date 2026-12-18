@@ -1,6 +1,4 @@
 #pragma once
-#include "Lv2Log.hpp"
-#include "common/fmt.h"
 #include <chrono>
 #include <cstddef>
 #include <format>
@@ -9,10 +7,20 @@
 #include <string_view>
 #include <type_traits>
 
+#include "Lv2Log.hpp"
+
+#include "common/fmt.h"
+
 namespace pitar
 {
     namespace logging
     {
+#ifdef PITAR_DEBUG
+        inline constexpr bool DEBUG_ENABLED = true;
+#else
+        inline constexpr bool DEBUG_ENABLED = false;
+#endif
+
         namespace detail
         {
             // Wraps a format string together with the source location of the call site.
@@ -74,7 +82,7 @@ namespace pitar
                 void operator()(detail::format_with_loc<std::type_identity_t<Args>...> log_fmt,
                                 [[maybe_unused]] Args&&... args) const noexcept
                 {
-                    if (!debug_only || fmt::DEBUG)
+                    if (!debug_only || DEBUG_ENABLED)
                     {
                         try
                         {
@@ -121,10 +129,11 @@ namespace pitar
                 std::string_view title_ = "",
                 [[maybe_unused]] std::source_location loc = std::source_location::current())
             {
-#ifdef PITAR_DEBUG
-                title = title_.length() ? title_ : fmt::short_fn(loc);
-                start = std::chrono::steady_clock::now();
-#endif
+                if constexpr (DEBUG_ENABLED)
+                {
+                    title = title_.length() ? title_ : fmt::short_fn(loc);
+                    start = std::chrono::steady_clock::now();
+                }
             }
 
             // If the PITAR_DEBUG flag is set, logs the time elapsed between the DebugTimer's
@@ -133,22 +142,25 @@ namespace pitar
             // If PITAR_DEBUG is not set, the compiler should optimize this away.
             [[maybe_unused]] void stop(std::string_view message = "") const
             {
-#ifdef PITAR_DEBUG
-                const auto dt = start - std::chrono::steady_clock::now();
-                const std::string prefix =
-                    message.length() ? std::format("{} ({})", title, message) : std::string(title);
-                if (dt < std::chrono::microseconds{1})
-                    debug("{}: {}", prefix,
-                          std::chrono::duration_cast<std::chrono::nanoseconds>(dt));
-                else if (dt < std::chrono::milliseconds{1})
-                    debug("{}: {}", prefix,
-                          std::chrono::duration_cast<std::chrono::microseconds>(dt));
-                else if (dt < std::chrono::seconds{1})
-                    debug("{}: {}", prefix,
-                          std::chrono::duration_cast<std::chrono::milliseconds>(dt));
-                else
-                    debug("{}: {}", prefix, std::chrono::duration_cast<std::chrono::seconds>(dt));
-#endif
+                if constexpr (DEBUG_ENABLED)
+                {
+                    const auto dt = start - std::chrono::steady_clock::now();
+                    const std::string prefix = message.length()
+                                                   ? std::format("{} ({})", title, message)
+                                                   : std::string(title);
+                    if (dt < std::chrono::microseconds{1})
+                        debug("{}: {}", prefix,
+                              std::chrono::duration_cast<std::chrono::nanoseconds>(dt));
+                    else if (dt < std::chrono::milliseconds{1})
+                        debug("{}: {}", prefix,
+                              std::chrono::duration_cast<std::chrono::microseconds>(dt));
+                    else if (dt < std::chrono::seconds{1})
+                        debug("{}: {}", prefix,
+                              std::chrono::duration_cast<std::chrono::milliseconds>(dt));
+                    else
+                        debug("{}: {}", prefix,
+                              std::chrono::duration_cast<std::chrono::seconds>(dt));
+                }
             }
         };
     } // namespace logging

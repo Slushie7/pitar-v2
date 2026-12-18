@@ -235,9 +235,15 @@ namespace pitar
 
                     double current_value = AnalogChannel::read_adc_channel();
 
-                    if (current_value > 0.25 &&
-                        current_value < 0.75) // indeterminate button state - skip
-                        throw std::runtime_error("indeterminate button state");
+                    if (current_value > 0.25 && current_value < 0.75)
+                    {
+                        // indeterminate button state - skip this read
+                        if constexpr (logging::DEBUG_ENABLED)
+                            // treat this as a reportable error
+                            throw std::runtime_error("indeterminate button state");
+                        else
+                            return;
+                    }
 
                     const auto now = std::chrono::steady_clock::now();
 
