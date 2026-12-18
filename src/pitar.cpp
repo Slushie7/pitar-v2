@@ -36,6 +36,7 @@ namespace pitar
 
     static void module_teardown() noexcept
     {
+        blink::power_led_reset();
         epd::teardown();
         sensors::teardown();
     }
@@ -211,6 +212,7 @@ namespace pitar
     {
         timers::shutdown::pending_wake_at.reset();
         timers::shutdown::initiate_at.reset();
+        blink::power_led_reset();
     }
 
     // Sets the low_bat_shutdown_disabled override flag, wakes the worker, and optionally shows
