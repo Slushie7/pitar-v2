@@ -14,8 +14,8 @@ from .lib import (
 )
 from .text_manip import pretty_list
 
-PITAR_SRC_DIR = Path('~/pitar-v2/src').expanduser()
-PIPEDAL_DIR = Path('~/pipedal').expanduser()
+PITAR_DIR: Path
+PIPEDAL_DIR: Path
 
 
 def _patch_alsadriver(is_test: bool, debug_flag: bool) -> None:
@@ -227,18 +227,29 @@ if [ -d /etc/pitar ] && [ ! -e /etc/pitar/config.txt ]; then
 fi"""
 
 
+def _udev_pitar_led_setup(cmd_prefix: str = '') -> str:
+    return f"""{cmd_prefix}getent group pitar-led >/dev/null || groupadd --system pitar-led
+{cmd_prefix}usermod -aG pitar-led pipedal_d
+{cmd_prefix}udevadm control --reload-rules
+{cmd_prefix}udevadm trigger --action=change --subsystem-match=leds --sysname-match=PWR"""
+
+
 def _patch_postinst(test: bool, debug_flag: bool) -> None:
     """Makes the .deb's postinst create /etc/pitar and an empty /etc/pitar/config.txt"""
 
+    commands = f'{_etc_pitar_setup()}\n{_udev_pitar_led_setup()}'
+
     with SourceFile(PIPEDAL_DIR / 'debian/postinst', test, 'shell') as file:
-        file.append_code('/usr/bin/pipedalconfig --install', _etc_pitar_setup())
+        file.append_code('/usr/bin/pipedalconfig --install', commands)
 
 
 def _patch_install_sh(test: bool, debug_flag: bool) -> None:
     """Makes install.sh create /etc/pitar and an empty /etc/pitar/config.txt"""
 
+    commands = f'{_etc_pitar_setup("sudo ")}\n{_udev_pitar_led_setup("sudo ")}'
+
     with SourceFile(PIPEDAL_DIR / 'install.sh', test, 'shell') as file:
-        file.append_code('sudo /usr/bin/pipedalconfig --install', _etc_pitar_setup('sudo '))
+        file.append_code('sudo /usr/bin/pipedalconfig --install', commands)
 
 
 def _patch_curl_cpp(test: bool, debug_flag: bool) -> None:
@@ -276,17 +287,6 @@ MANDATORY: tuple[PatchFunction, ...] = (
     _patch_sysexec_cpp,
 )
 
-COPY_TO_SRC: tuple[Path, ...] = tuple(
-    PITAR_SRC_DIR / src
-    for src in [
-        'pitar.cpp',
-        'pitar.h',
-        'audio',
-        'common',
-        'modules',
-    ]
-)
-
 
 def patch_pipedal(*args) -> None:
     def parse_dir(arg_name: str, dir_str: str) -> Path:
@@ -310,13 +310,13 @@ def patch_pipedal(*args) -> None:
     DRY_RUN = extract_flag('-dry')
     PITAR_DEBUG = extract_flag('-pitar-debug')
 
-    global PITAR_SRC_DIR, PIPEDAL_DIR
+    global PITAR_DIR, PIPEDAL_DIR
     if not parsed_args:
         # use default dir paths
-        PITAR_SRC_DIR = Path('~/pitar-v2/src').expanduser()
+        PITAR_DIR = Path('~/pitar-v2/src').expanduser()
         PIPEDAL_DIR = Path('~/pipedal').expanduser()
     elif len(parsed_args) == 2:
-        PITAR_SRC_DIR = parse_dir('pitar-src-dir', parsed_args[0])
+        PITAR_DIR = parse_dir('pitar-dir', parsed_args[0])
         PIPEDAL_DIR = parse_dir('pipedal-dir', parsed_args[1])
     else:
         raise ArgumentError(f'Invalid argument count ({len(parsed_args)}). Args are {pretty_list(parsed_args)}')
@@ -328,18 +328,18 @@ def patch_pipedal(*args) -> None:
         sys.exit(1)
 
     try:
-        PITAR_VERSION = load_version_from_cpp('PITAR_VERSION', PITAR_SRC_DIR / 'common/pitarVersion.h.in')
+        PITAR_VERSION = load_version_from_cpp('PITAR_VERSION', PITAR_DIR / 'src/common/pitarVersion.h.in')
         PITAR_TESTED_AGAINST = read_version_from_cpp(
-            'PITAR_TESTED_AGAINST', PITAR_SRC_DIR / 'common/pitarVersion.h.in'
+            'PITAR_TESTED_AGAINST', PITAR_DIR / 'src/common/pitarVersion.h.in'
         )
     except (PatchAbort, OSError) as e:
-        print(f"Failed to read Pitar's versions from {PITAR_SRC_DIR / 'common/pitarVersion.h.in'} ({e})")
+        print(f"Failed to read Pitar's versions from {PITAR_DIR / 'src/common/pitarVersion.h.in'} ({e})")
         sys.exit(1)
 
     print(f'{PIPEDAL_DIR = }')
     print(f'{PIPEDAL_VERSION = }')
     print(f'{PITAR_TESTED_AGAINST = }')
-    print(f'{PITAR_SRC_DIR = }')
+    print(f'{PITAR_DIR = }')
     print(f'{PITAR_VERSION = }')
     print(f'{PITAR_DEBUG = }')
     print(f'{DRY_RUN = }\n')
@@ -383,7 +383,24 @@ And then try patching again.
         print('\nAll patches would be successful')
     else:
         print('\nCopying Pitar source files into PiPedal src dir:')
+
+        COPY_TO_SRC: tuple[Path, ...] = tuple(
+            PITAR_DIR / 'src' / src
+            for src in [
+                'pitar.cpp',
+                'pitar.h',
+                'audio',
+                'common',
+                'modules',
+            ]
+        )
         copy_files_and_folders(COPY_TO_SRC, PIPEDAL_DIR / 'src')
+
+        print("\nCopying Pitar udev rule giving pipedald control over the Pi's power LED:")
+        copy_files_and_folders(
+            (PITAR_DIR / 'scripts/udev/90-pitar-power-led.rules',),
+            Path('/usr/lib/udev/rules.d'),
+        )
 
         print("\nApplying Pitar's patches to PiPedal's source files:")
         try_patches('Optional', OPTIONAL, is_test=False, debug_flag=PITAR_DEBUG)

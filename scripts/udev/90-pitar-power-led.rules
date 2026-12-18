@@ -1,0 +1,1 @@
+SUBSYSTEM=="leds", KERNEL=="PWR", ACTION=="add|change", RUN+="/bin/sh -c 'cd /sys%p && for f in brightness trigger delay_on delay_off; do [ -e $$f ] && chgrp pitar-led $$f && chmod g+w $$f; done; true'"
