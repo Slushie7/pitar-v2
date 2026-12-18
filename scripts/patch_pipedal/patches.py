@@ -123,6 +123,14 @@ endif()""",
             re_flags=re.MULTILINE,
         )
 
+        file.prepend_code(
+            'message(STATUS "CMAKE_SYSTEM_PROCESSOR: ${CMAKE_SYSTEM_PROCESSOR}")',
+            """install(
+    FILES ${PROJECT_SOURCE_DIR}/src/udev/90-pitar-power-led.rules DESTINATION /usr/lib/udev/rules.d/
+)
+""",
+        )
+
 
 def _patch_src_cmakelists(test: bool, debug_flag: bool) -> None:
     """Adds Pitar's source files and lgpio to src/CMakeLists.txt"""
@@ -228,7 +236,8 @@ fi"""
 
 
 def _udev_pitar_led_setup(cmd_prefix: str = '') -> str:
-    return f"""{cmd_prefix}getent group pitar-led >/dev/null || groupadd --system pitar-led
+    return f"""#
+{cmd_prefix}getent group pitar-led >/dev/null || groupadd --system pitar-led"
 {cmd_prefix}usermod -aG pitar-led pipedal_d
 {cmd_prefix}udevadm control --reload-rules
 {cmd_prefix}udevadm trigger --action=change --subsystem-match=leds --sysname-match=PWR"""
@@ -392,15 +401,10 @@ And then try patching again.
                 'audio',
                 'common',
                 'modules',
+                'udev',
             ]
         )
         copy_files_and_folders(COPY_TO_SRC, PIPEDAL_DIR / 'src')
-
-        print("\nCopying Pitar udev rule giving pipedald control over the Pi's power LED:")
-        copy_files_and_folders(
-            (PITAR_DIR / 'scripts/udev/90-pitar-power-led.rules',),
-            Path('/usr/lib/udev/rules.d'),
-        )
 
         print("\nApplying Pitar's patches to PiPedal's source files:")
         try_patches('Optional', OPTIONAL, is_test=False, debug_flag=PITAR_DEBUG)
