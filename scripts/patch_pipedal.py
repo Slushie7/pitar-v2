@@ -29,9 +29,9 @@ try:
             print_help()
             sys.exit(0)
 
-        args = sys.argv[1].lower().split(' ')
+        args = sys.argv[1].split(' ')
         cmd = args[0]
-        args = args[1:]
+        args = [arg for arg in args[1:] if arg]
 
         if command_data := COMMANDS.get(cmd):
             command = command_data[0]

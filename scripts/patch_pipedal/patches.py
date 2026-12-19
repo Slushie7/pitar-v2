@@ -14,8 +14,8 @@ from .lib import (
 )
 from .text_manip import pretty_list
 
-PITAR_DIR: Path
-PIPEDAL_DIR: Path
+PITAR_DIR: Path = Path('~/pitar-v2').expanduser()
+PIPEDAL_DIR: Path = Path('~/pipedal').expanduser()
 
 
 def _patch_alsadriver(is_test: bool, debug_flag: bool) -> None:
@@ -103,7 +103,8 @@ def _patch_pipedalmodel_cpp(is_test: bool, debug_flag: bool) -> None:
 
 
 def _patch_proj_cmakelists(test: bool, debug_flag: bool) -> None:
-    """Adds the Cortex-A76 compiler flag (arm64 builds) and '.Pitar' to PiPedal's DISPLAY_VERSION"""
+    """Adds the Cortex-A76 compiler flag (arm64 builds), '.Pitar' to PiPedal's DISPLAY_VERSION, and an install rule
+    for Pitar's power LED udev rule"""
 
     with SourceFile(PIPEDAL_DIR / 'CMakeLists.txt', test, 'cmake') as file:
         # add A76 compiler flag for Raspberry Pi 5 optimizations (arm64 builds only, like Pitar's own
@@ -345,12 +346,8 @@ def patch_pipedal(*args) -> None:
     DRY_RUN = extract_flag('-dry')
     PITAR_DEBUG = extract_flag('-pitar-debug')
 
-    global PITAR_DIR, PIPEDAL_DIR
-    if not parsed_args:
-        # use default dir paths
-        PITAR_DIR = Path('~/pitar-v2/src').expanduser()
-        PIPEDAL_DIR = Path('~/pipedal').expanduser()
-    elif len(parsed_args) == 2:
+    if len(parsed_args) == 2:
+        global PITAR_DIR, PIPEDAL_DIR
         PITAR_DIR = parse_dir('pitar-dir', parsed_args[0])
         PIPEDAL_DIR = parse_dir('pipedal-dir', parsed_args[1])
     else:

@@ -1462,7 +1462,7 @@ def _tree_test(fn: Callable[[], None]) -> Callable[[], None]:
 @_test
 @_tree_test
 def tree_patch_applies_once() -> None:
-    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
+    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'src/common/pitarVersion.h.in')
     for pitar_debug in False, True:
         with tempfile.TemporaryDirectory() as d:
             dest = Path(d)
@@ -1522,7 +1522,7 @@ def tree_refuses_other_version() -> None:
 @_test
 @_tree_test
 def tree_refuses_missing_site() -> None:
-    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
+    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'src/common/pitarVersion.h.in')
     for pitar_debug in False, True:
         with tempfile.TemporaryDirectory() as d:
             dest = Path(d)
@@ -1589,7 +1589,7 @@ def tree_refusal_message_react_config() -> None:
 
 def _patched_copy(dest: Path, pitar_debug: bool) -> dict[str, str]:
     """Patches a copy of the PiPedal files in dest and returns their texts."""
-    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'common/pitarVersion.h.in')
+    load_version_from_cpp('PITAR_VERSION', _TREE['pitar'] / 'src/common/pitarVersion.h.in')
     _copy_pipedal(dest)
     ok, out = _run_patches(dest, False, pitar_debug)
     _true(f'patch succeeds\n{out}', ok)
@@ -1662,7 +1662,7 @@ def tree_includes_before_their_first_use() -> None:
 @_test
 @_tree_test
 def tree_pitar_sources_exist() -> None:
-    # every file in PITAR_SOURCES must be in Pitar's src dir, or PiPedal's CMake configure fails
+    # every file in PITAR_SOURCES must be in Pitar's project dir, or PiPedal's CMake configure fails
     for pitar_debug in False, True:
         with tempfile.TemporaryDirectory() as d:
             text = _patched_copy(Path(d), pitar_debug)['src/CMakeLists.txt']
@@ -1671,7 +1671,7 @@ def tree_pitar_sources_exist() -> None:
             listed = m.group(1).split() if m else []
             missing = [f for f in listed if not (_TREE['pitar'] / f).is_file()]
             _true(f'PITAR_SOURCES lists {len(listed)} files (PITAR_DEBUG={pitar_debug})', len(listed) > 0)
-            _eq(f"files in PITAR_SOURCES that aren't in Pitar's src dir (PITAR_DEBUG={pitar_debug})", missing, [])
+            _eq(f"files in PITAR_SOURCES that aren't in Pitar's project dir (PITAR_DEBUG={pitar_debug})", missing, [])
 
 
 # ================================================================================================
@@ -1688,7 +1688,7 @@ def run_lib_test(*args: str) -> None:
                 print(f'Not a PiPedal checkout (missing {rel}): {_TREE["pipedal"]}')
                 sys.exit(2)
     elif args:
-        print('Usage: -lib-test [<pitar-src-dir> <pipedal-dir>]')
+        print('Usage: -lib-test [<pitar-dir> <pipedal-dir>]')
         sys.exit(2)
 
     print("Running patch_pipedal's internal tests")
