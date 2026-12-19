@@ -1327,17 +1327,17 @@ def version_reading_skips_comments_and_other_names() -> None:
 @_test
 def patch_pipedal_reports_unreadable_versions() -> None:
     with tempfile.TemporaryDirectory() as d:
-        pitar_src, pipedal = Path(d) / 'src', Path(d) / 'pipedal'
-        (pitar_src / 'common').mkdir(parents=True)
+        pitar_src, pipedal = Path(d), Path(d) / 'pipedal'
+        (pitar_src / 'src/common').mkdir(parents=True)
         pipedal.mkdir()
         (pipedal / 'CMakeLists.txt').write_text('project(pipedal VERSION 2.0.111)\n')
-        (pitar_src / 'common/pitarVersion.h.in').write_text('#define PITAR_VERSION "@PROJECT_VERSION@"\n')
+        (pitar_src / 'src/common/pitarVersion.h.in').write_text('#define PITAR_VERSION "@PROJECT_VERSION@"\n')
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             e = _raises('exits', SystemExit, lambda: patches.patch_pipedal(str(pitar_src), str(pipedal), '-dry'))
         _eq('exit status', e.code, 1)  # type: ignore[attr-defined]
         _true(f'clear message, not a traceback\n{out.getvalue()}', "Failed to read Pitar's versions" in out.getvalue())
-        (pitar_src / 'common/pitarVersion.h.in').unlink()
+        (pitar_src / 'src/common/pitarVersion.h.in').unlink()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             _raises(
