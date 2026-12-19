@@ -236,15 +236,39 @@ fi"""
 
 
 def _udev_pitar_led_setup(cmd_prefix: str = '') -> str:
-    return f"""#
-{cmd_prefix}getent group pitar-led >/dev/null || groupadd --system pitar-led"
-{cmd_prefix}usermod -aG pitar-led pipedal_d
-{cmd_prefix}udevadm control --reload-rules
-{cmd_prefix}udevadm trigger --action=change --subsystem-match=leds --sysname-match=PWR"""
+    """Shell code that gives pipedald write access to the Pi's power LED. It creates the pitar-led group,
+    adds pipedal_d to it, applies the udev rule (90-pitar-power-led.rules) that gives that group write
+    access to the LED's sysfs files, and restarts pipedald if pipedal_d was just added to the group, since a
+    running process doesn't get new groups. A failed step prints a warning and the rest still run, so the
+    install never fails because of the power LED. cmd_prefix goes before each command that needs root
+    (install.sh puts sudo before its commands)."""
+
+    return f"""# Write access to the power LED for pipedald, through the pitar-led group and Pitar's udev rule
+pitar_restart_pipedald=0
+if ! getent group pitar-led >/dev/null; then
+    {cmd_prefix}groupadd --system pitar-led \\
+        || echo "Warning: failed to create group pitar-led. Pitar won't be able to control the power LED"
+fi
+if getent group pitar-led >/dev/null && ! id -nG pipedal_d 2>/dev/null | grep -qw pitar-led; then
+    if {cmd_prefix}usermod -aG pitar-led pipedal_d; then
+        pitar_restart_pipedald=1
+    else
+        echo "Warning: failed to add pipedal_d to group pitar-led. Pitar won't be able to control the power LED"
+    fi
+fi
+{cmd_prefix}udevadm control --reload-rules \\
+    && {cmd_prefix}udevadm trigger --action=change --subsystem-match=leds --sysname-match=PWR \\
+    || echo "Warning: failed to apply Pitar's power LED udev rule. Reboot to apply it"
+if [ "$pitar_restart_pipedald" = 1 ]; then
+    {cmd_prefix}systemctl try-restart pipedald.service \\
+        || echo "Warning: failed to restart pipedald. Reboot to let Pitar control the power LED"
+fi"""
 
 
 def _patch_postinst(test: bool, debug_flag: bool) -> None:
-    """Makes the .deb's postinst create /etc/pitar and an empty /etc/pitar/config.txt"""
+    """Makes the .deb's postinst, after pipedalconfig --install, create /etc/pitar with an empty config.txt
+    and give pipedald write access to the power LED. Failures only print warnings, so the package still
+    installs."""
 
     commands = f'{_etc_pitar_setup()}\n{_udev_pitar_led_setup()}'
 
@@ -253,7 +277,9 @@ def _patch_postinst(test: bool, debug_flag: bool) -> None:
 
 
 def _patch_install_sh(test: bool, debug_flag: bool) -> None:
-    """Makes install.sh create /etc/pitar and an empty /etc/pitar/config.txt"""
+    """Makes install.sh, after pipedalconfig --install, create /etc/pitar with an empty config.txt and give
+    pipedald write access to the power LED. Failures only print warnings, and the rest of install.sh still
+    runs."""
 
     commands = f'{_etc_pitar_setup("sudo ")}\n{_udev_pitar_led_setup("sudo ")}'
 
