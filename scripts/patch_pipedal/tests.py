@@ -1680,7 +1680,10 @@ def tree_pitar_sources_exist() -> None:
 
 
 def run_lib_test(*args: str) -> None:
-    if len(args) == 2:
+    if not args:
+        _TREE['pitar'] = patches.PITAR_DIR
+        _TREE['pipedal'] = patches.PIPEDAL_DIR
+    elif len(args) == 2:
         _TREE['pitar'] = Path(args[0]).expanduser()
         _TREE['pipedal'] = Path(args[1]).expanduser()
         for rel in PIPEDAL_FILES:
