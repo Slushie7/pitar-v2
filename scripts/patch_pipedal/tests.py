@@ -1400,7 +1400,8 @@ EXPECT_AFTER_PATCH = {
         ('#include "pitar.h"', 1),
         ('pitar::start(*this, mutex);', 1),
         ('pitar::close();', 2),
-        ('pitar::on_pedalboard_changed();', 2),
+        ('pitar::on_pedalboard_changed();', 1),
+        ('pitar::on_pedal_value_changed();', 1),
         ('pitar::on_update_status_changed(updateStatus);', 1),
         ('bool PiPedalModel::RequestShutdown(bool restart)', 1),
         ('return GetAdminClient().RequestShutdown(restart);', 1),
@@ -1424,20 +1425,45 @@ EXPECT_AFTER_PATCH = {
         ('-Release.Pitar")', 1),
         ('if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")', 1),
         ('add_compile_options(-mcpu=cortex-a76)', 1),
+        ('${PROJECT_SOURCE_DIR}/src/udev/90-pitar-power-led.rules DESTINATION /usr/lib/udev/rules.d/', 1),
     ],
     'debian/postinst': [
         ('\ninstall -d -m 0755 -o pitar -g pitar /etc/pitar', 1),
         ('    install -m 0644 -o pitar -g pitar /dev/null /etc/pitar/config.txt', 1),
+        ('    groupadd --system pitar-led', 1),
+        ('    if usermod -aG pitar-led pipedal_d; then', 1),
+        ('\nudevadm control --reload-rules', 1),
+        ('    systemctl try-restart pipedald.service', 1),
     ],
     'install.sh': [
         ('sudo install -d -m 0755 -o pitar -g pitar /etc/pitar', 1),
         ('sudo install -m 0644 -o pitar -g pitar /dev/null /etc/pitar/config.txt', 1),
+        ('sudo groupadd --system pitar-led', 1),
+        ('if sudo usermod -aG pitar-led pipedal_d; then', 1),
+        ('sudo udevadm control --reload-rules', 1),
+        ('sudo systemctl try-restart pipedald.service', 1),
     ],
 }
 
 MANDATORY = tuple(patches.MANDATORY)
 
 _TREE: dict[str, Path] = {}
+
+_PITAR_MARKER = re.compile(r'^(?://|#) ?PITAR_VERSION = "[^"]*"$', re.MULTILINE)
+
+
+def _tree_problem(pitar_dir: Path, pipedal_dir: Path) -> str | None:
+    """Why the PiPedal-tree tests can't use these dirs, or None if they can. They need Pitar's project dir
+    and an unpatched PiPedal checkout: in a patched one, every patch reports "already patched"."""
+
+    if not (pitar_dir / 'src/common/pitarVersion.h.in').is_file():
+        return f'Not a Pitar project dir (missing src/common/pitarVersion.h.in): {pitar_dir}'
+    for rel in PIPEDAL_FILES:
+        if not (pipedal_dir / rel).is_file():
+            return f'Not a PiPedal checkout (missing {rel}): {pipedal_dir}'
+    if any(_PITAR_MARKER.search((pipedal_dir / rel).read_text('utf-8')) for rel in PIPEDAL_FILES):
+        return f'{pipedal_dir} is already patched by Pitar; the tree tests need an unpatched checkout'
+    return None
 
 
 def _copy_pipedal(dest: Path) -> None:
@@ -1662,17 +1688,18 @@ def tree_includes_before_their_first_use() -> None:
 @_test
 @_tree_test
 def tree_pitar_sources_exist() -> None:
-    # every file in PITAR_SOURCES must be in Pitar's project dir, or PiPedal's CMake configure fails
+    # every file in PITAR_SOURCES must be in Pitar's src dir, or PiPedal's CMake configure fails
     for pitar_debug in False, True:
         with tempfile.TemporaryDirectory() as d:
             text = _patched_copy(Path(d), pitar_debug)['src/CMakeLists.txt']
             m = re.search(r'^set \(PITAR_SOURCES\s(.*?)\)', text, re.MULTILINE | re.DOTALL)
             _true(f'PITAR_SOURCES is set (PITAR_DEBUG={pitar_debug})', m is not None)
-            listed = m.group(1).split() if m else []
-            listed = [s for s in listed if not s.startswith('#')]  # ignore any commands
+            listed = re.sub(r'#.*', '', m.group(1)).split() if m else []  # comments run to the line end
             missing = [f for f in listed if not (_TREE['pitar'] / 'src' / f).is_file()]
             _true(f'PITAR_SOURCES lists {len(listed)} files (PITAR_DEBUG={pitar_debug})', len(listed) > 0)
-            _eq(f"files in PITAR_SOURCES that aren't in Pitar's project dir (PITAR_DEBUG={pitar_debug})", missing, [])
+            _eq(f"files in PITAR_SOURCES that aren't in Pitar's src dir (PITAR_DEBUG={pitar_debug})", missing, [])
+    # the udev rule that the top-level CMakeLists.txt installs
+    _true('src/udev/90-pitar-power-led.rules exists', (_TREE['pitar'] / 'src/udev/90-pitar-power-led.rules').is_file())
 
 
 # ================================================================================================
@@ -1681,17 +1708,23 @@ def tree_pitar_sources_exist() -> None:
 
 
 def run_lib_test(*args: str) -> None:
+    skip_reason = ''
     if not args:
-        _TREE['pitar'] = patches.PITAR_DIR
-        _TREE['pipedal'] = patches.PIPEDAL_DIR
+        # the default dirs: if they can't be used, run the other tests and say why the tree tests were skipped
+        if problem := _tree_problem(patches.PITAR_DIR, patches.PIPEDAL_DIR):
+            skip_reason = problem
+        else:
+            _TREE['pitar'] = patches.PITAR_DIR
+            _TREE['pipedal'] = patches.PIPEDAL_DIR
     elif len(args) == 2:
-        _TREE['pitar'] = Path(args[0]).expanduser()
-        _TREE['pipedal'] = Path(args[1]).expanduser()
-        for rel in PIPEDAL_FILES:
-            if not (_TREE['pipedal'] / rel).is_file():
-                print(f'Not a PiPedal checkout (missing {rel}): {_TREE["pipedal"]}')
-                sys.exit(2)
-    elif args:
+        # dirs given explicitly: refuse them if the tree tests can't use them
+        pitar_dir, pipedal_dir = Path(args[0]).expanduser(), Path(args[1]).expanduser()
+        if problem := _tree_problem(pitar_dir, pipedal_dir):
+            print(problem)
+            sys.exit(2)
+        _TREE['pitar'] = pitar_dir
+        _TREE['pipedal'] = pipedal_dir
+    else:
         print('Usage: -lib-test [<pitar-dir> <pipedal-dir>]')
         sys.exit(2)
 
@@ -1728,12 +1761,10 @@ def run_lib_test(*args: str) -> None:
 
     print(
         f'\n{passed} passed, {failed} failed, {known} known bugs, {fixed} known bugs now fixed'
-        + (
-            f', {skipped} PiPedal-tree tests skipped (pass <pitar-src-dir> <pipedal-dir> to run them)'
-            if skipped
-            else ''
-        )
+        + (f', {skipped} PiPedal-tree tests skipped' if skipped else '')
     )
+    if skip_reason:
+        print(f'Tree tests skipped: {skip_reason}')
     if failed:
         print('One or more tests failed.')
         sys.exit(1)
