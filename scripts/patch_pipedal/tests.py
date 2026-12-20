@@ -1669,7 +1669,8 @@ def tree_pitar_sources_exist() -> None:
             m = re.search(r'^set \(PITAR_SOURCES\s(.*?)\)', text, re.MULTILINE | re.DOTALL)
             _true(f'PITAR_SOURCES is set (PITAR_DEBUG={pitar_debug})', m is not None)
             listed = m.group(1).split() if m else []
-            missing = [f for f in listed if not (_TREE['pitar'] / f).is_file()]
+            listed = [s for s in listed if not s.startswith('#')]  # ignore any commands
+            missing = [f for f in listed if not (_TREE['pitar'] / 'src' / f).is_file()]
             _true(f'PITAR_SOURCES lists {len(listed)} files (PITAR_DEBUG={pitar_debug})', len(listed) > 0)
             _eq(f"files in PITAR_SOURCES that aren't in Pitar's project dir (PITAR_DEBUG={pitar_debug})", missing, [])
 
