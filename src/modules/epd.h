@@ -17,6 +17,7 @@
 #include "common/fmt.h"
 #include "common/ioConfig.h"
 #include "common/logging.h"
+#include "common/module.h"
 #include "common/screens.h"
 #include "ssd1681/ssd1681.h"
 
@@ -38,6 +39,7 @@ namespace pitar
             inline std::shared_ptr<screen::Screen> final_screen = std::make_shared<screen::Blank>();
 
             // flags
+            inline bool initialized = false;
             inline bool teardown_requested = false;
             inline bool screen_updated = false;
 
@@ -352,6 +354,9 @@ namespace pitar
             {
                 std::lock_guard lock(detail::epd_mtx);
 
+                if (detail::initialized || detail::teardown_requested)
+                    return;
+
                 try
                 {
                     detail::display.init(io_config::EPD_SPI_BUS, io_config::EPD_SPI_CH,
@@ -365,78 +370,43 @@ namespace pitar
                         std::format("display initialization failed ({})", fmt::ex_what()));
                 }
 
-                try
-                {
-                    detail::epd_thread = std::thread(detail::worker_fn);
-                }
-                catch (...)
-                {
-                    throw std::runtime_error(
-                        std::format("failed to start worker thread ({})", fmt::ex_what()));
-                }
+                module::try_start_worker("EPD", detail::epd_thread, detail::worker_fn);
 
                 // if there's a current_screen, tell the worker to immediately render upon startup
                 // (otherwise the display will just retain whatever it was last showing until
                 // main_worker updates it)
                 detail::screen_updated = (detail::current_screen != nullptr);
+
+                detail::initialized = true;
             }
             catch (...)
             {
-                logging::error("EPD initialization failed ({})", fmt::ex_what());
+                module::log_init_failure("EPD", fmt::ex_what());
             }
         }
 
         inline void teardown() noexcept
         {
-            bool abort = false;
-
             try
             {
                 std::unique_lock lock(detail::epd_mtx);
 
-                detail::teardown_requested = true;
-
-                std::string err;
-
-                if (detail::epd_thread.joinable())
-                {
-                    try
-                    {
-                        lock.unlock();
-                        detail::epd_cv.notify_one();
-                        detail::epd_thread.join();
-                        lock.lock();
-                    }
-                    catch (...)
-                    {
-                        abort = true;
-                        fmt::str_join(
-                            err, std::format("failed to join worker thread ({})", fmt::ex_what()));
-                    }
-                }
+                module::try_stop_worker("EPD", lock, detail::teardown_requested, detail::epd_cv,
+                                        detail::epd_thread);
 
                 try
                 {
-                    if (!lock.owns_lock())
-                        lock.lock();
                     detail::display.teardown(false);
                 }
                 catch (...)
                 {
-                    fmt::str_join(err, std::format("display teardown failed ({})", fmt::ex_what()));
+                    throw std::runtime_error(
+                        std::format("display teardown failed ({})", fmt::ex_what()));
                 }
-
-                if (!err.empty())
-                    throw std::runtime_error(err);
             }
             catch (...)
             {
-                logging::error("EPD teardown failed ({})", fmt::ex_what());
-                if (abort)
-                {
-                    logging::error("Aborting PiPedal");
-                    std::abort();
-                }
+                module::log_teardown_failure("EPD", fmt::ex_what());
             }
         }
     } // namespace epd

@@ -14,6 +14,7 @@
 
 #include "common/fmt.h"
 #include "common/logging.h"
+#include "common/module.h"
 
 namespace pitar
 {
@@ -210,24 +211,30 @@ namespace pitar
                         username, strerror(err)));
                 }
 
-                try
-                {
-                    detail::blink_thread = std::thread(detail::worker_fn);
-                    detail::initialized = true;
-                }
-                catch (...)
-                {
-                    throw std::runtime_error(
-                        std::format("failed to start worker thread ({})", fmt::ex_what()));
-                }
+                module::try_start_worker("Blink", detail::blink_thread, detail::worker_fn);
+
+                detail::initialized = true;
             }
             catch (...)
             {
                 logging::error(
-                    "Failed to initialize \"blink\" module ({}). Pitar will not be able to control "
+                    "Failed to initialize \"Blink\" module ({}). Pitar will not be able to control "
                     "the Pi's power LED to signal a pending low-battery shutdown. Please reinstall "
                     "Pitar and restart your Raspberry Pi to try again.",
                     fmt::ex_what());
+            }
+        }
+
+        inline void teardown() noexcept
+        {
+            try
+            {
+                std::unique_lock lock(detail::blink_mtx);
+                module::try_stop_worker("Blink", lock, detail::teardown_requested, detail::blink_cv,
+                                        detail::blink_thread);
+            }
+            catch (...)
+            {
             }
         }
     } // namespace blink
