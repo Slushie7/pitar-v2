@@ -690,13 +690,9 @@ namespace pitar
         else
             blink::power_led_blink(blink::speed::Medium);
 
-        if (battery_state.has_value())
-            logging::info("Low battery ({}%): shutdown in {} second{}...",
-                          battery_state->charge_level, seconds_remaining,
-                          seconds_remaining == 1 ? "" : "s");
-        else
-            logging::info("Low battery (charge unknown): shutdown in {} second{}...",
-                          seconds_remaining, seconds_remaining == 1 ? "" : "s");
+        logging::info("Low battery ({}): shutdown in {} second{}...",
+                      events::BatteryState::display_charge(battery_state), seconds_remaining,
+                      seconds_remaining == 1 ? "" : "s");
 
         // update the EPD to show the time remaining
         epd::update_screen(screen::ShutdownPending(seconds_remaining, battery_state));

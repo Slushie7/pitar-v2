@@ -1,8 +1,6 @@
 #pragma once
 #include <chrono>
 #include <cstddef>
-#include <format>
-#include <optional>
 #include <source_location>
 #include <string_view>
 
@@ -20,25 +18,21 @@ namespace pitar
             return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
         }
 
-        template <typename T>
-        inline std::string val_or_alt(const std::optional<T>& val, std::string_view alt = "unknown")
-        {
-            if (!val.has_value())
-                return std::string(alt);
-            return std::format("{}", val.value());
-        }
-
-        inline constexpr void str_join(std::string& err_accumulator, std::string_view err,
+        inline constexpr void str_join(std::string& dest, std::string_view msg,
                                        std::string_view sep = "; ")
         {
-            if (err.empty())
-                // nothing to add to err
+            if (msg.empty())
+                // nothing to add
                 return;
 
-            if (!err_accumulator.empty())
-                err_accumulator = std::format("{}{}{}", err_accumulator, sep, err);
+            if (dest.size())
+            {
+                dest.reserve(dest.size() + sep.size() + msg.size());
+                dest.append(sep);
+                dest.append(msg);
+            }
             else
-                err_accumulator = std::string(err);
+                dest = std::string(msg);
         }
 
         inline constexpr std::string str_truncate(std::string_view s, std::size_t max_len)

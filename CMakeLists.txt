@@ -42,7 +42,7 @@ add_executable(pitar_test
 
     # common
     src/common/config.h src/common/fmt.h
-    src/common/logging.h src/common/ioConfig.h src/common/pitarVersion.h.in src/common/screens.h
+    src/common/logging.h src/common/ioConfig.h src/common/module.h src/common/pitarVersion.h.in src/common/screens.h
 
     # modules/sensors
     src/modules/sensors/gpio.h src/modules/sensors/power.h

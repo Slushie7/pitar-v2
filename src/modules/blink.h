@@ -5,7 +5,6 @@
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
-#include <optional>
 #include <pwd.h>
 #include <stdexcept>
 #include <string>
@@ -22,10 +21,10 @@ namespace pitar
     {
         struct BlinkSpeed
         {
-            std::string name;
-            std::string trigger;
-            std::string ms_on;
-            std::string ms_off;
+            const std::string name;
+            const std::string trigger;
+            const std::string ms_on;
+            const std::string ms_off;
 
             inline bool operator==(const BlinkSpeed& other) const
             {
@@ -35,7 +34,7 @@ namespace pitar
 
         namespace speed
         {
-            inline const std::array<BlinkSpeed, 4> blink_speeds = {
+            inline const std::array<const BlinkSpeed, 4> blink_speeds = {
                 BlinkSpeed{"None", "default", "", ""}, BlinkSpeed{"Slow", "timer", "150", "850"},
                 BlinkSpeed{"Medium", "timer", "150", "350"},
                 BlinkSpeed{"Fast", "timer", "150", "150"}};
@@ -55,12 +54,14 @@ namespace pitar
             inline bool initialized = false;
             inline bool teardown_requested = false;
             inline bool last_blink_ok = true;
-            inline std::optional<BlinkSpeed> desired_blink_speed;
-            inline std::optional<BlinkSpeed> current_blink_speed;
+            inline const BlinkSpeed* desired_blink_speed = nullptr;
+            inline const BlinkSpeed* current_blink_speed = nullptr;
 
-            inline void do_power_led_blink(const BlinkSpeed& blink_speed) noexcept
+            inline void do_power_led_blink(const BlinkSpeed* new_speed) noexcept
             {
+                const auto& blink_speed = *new_speed;
                 bool blink_ok = false;
+                logging::DebugTimer dbg_timer;
 
                 try
                 {
@@ -81,40 +82,38 @@ namespace pitar
                                 chars_written, payload.size()));
                     };
 
-                    logging::DebugTimer dbg_timer;
+                    write_led_sysfs("trigger", blink_speed.trigger);
 
-                    try
-                    {
-                        write_led_sysfs("trigger", blink_speed.trigger);
+                    if (!blink_speed.ms_on.empty())
+                        write_led_sysfs("delay_on", blink_speed.ms_on);
 
-                        if (!blink_speed.ms_on.empty())
-                            write_led_sysfs("delay_on", blink_speed.ms_on);
+                    if (!blink_speed.ms_off.empty())
+                        write_led_sysfs("delay_off", blink_speed.ms_off);
 
-                        if (!blink_speed.ms_off.empty())
-                            write_led_sysfs("delay_off", blink_speed.ms_off);
+                    current_blink_speed = &blink_speed;
+                    blink_ok = true;
 
-                        detail::current_blink_speed = blink_speed;
-                        blink_ok = true;
-
-                        dbg_timer.stop("success");
-                    }
-                    catch (...)
-                    {
-                        blink_ok = false;
-                        dbg_timer.stop("failure");
-                        throw;
-                    }
-
-                    if (blink_ok && !detail::last_blink_ok)
-                        logging::info("Power LED blink speed was configured successfully again");
+                    dbg_timer.stop("success");
                 }
                 catch (...)
                 {
-                    detail::last_blink_ok = false;
-                    logging::error("Failed to apply power LED blink speed \"{}\" ({})",
-                                   blink_speed.name, fmt::ex_what());
+                    blink_ok = false;
+                    dbg_timer.stop("failure");
                 }
-                detail::last_blink_ok = true;
+
+                if (blink_ok && !detail::last_blink_ok)
+                    logging::info("Power LED blink speed was configured successfully again");
+                else if (!blink_ok)
+                {
+                    if (detail::last_blink_ok)
+                        logging::error("Failed to apply power LED blink speed \"{}\" ({})",
+                                       blink_speed.name, fmt::ex_what());
+                    else
+                        logging::debug("Failed to apply power LED blink speed \"{}\" ({})",
+                                       blink_speed.name, fmt::ex_what());
+                }
+
+                last_blink_ok = blink_ok;
             }
 
             inline void worker_fn() noexcept
@@ -123,25 +122,25 @@ namespace pitar
                 {
                     for (;;)
                     {
-                        BlinkSpeed next_speed;
+                        const BlinkSpeed* new_speed = nullptr;
 
                         {
                             std::unique_lock lock(blink_mtx);
 
                             blink_cv.wait(lock, [] {
                                 return teardown_requested ||
-                                       (desired_blink_speed.has_value() &&
+                                       (desired_blink_speed &&
                                         current_blink_speed != desired_blink_speed);
                             });
 
                             if (teardown_requested)
                                 break;
 
-                            next_speed = std::move(desired_blink_speed.value());
-                            desired_blink_speed.reset();
+                            new_speed = desired_blink_speed;
+                            desired_blink_speed = nullptr;
                         }
 
-                        do_power_led_blink(next_speed);
+                        do_power_led_blink(new_speed);
                     }
                 }
                 catch (...)
@@ -157,7 +156,7 @@ namespace pitar
             {
                 {
                     std::lock_guard lock(detail::blink_mtx);
-                    detail::desired_blink_speed = blink_speed;
+                    detail::desired_blink_speed = &blink_speed;
                 }
                 detail::blink_cv.notify_one();
             }
@@ -203,7 +202,7 @@ namespace pitar
 
                     const int rc = getpwuid_r(uid, &pwd, buf.data(), buf.size(), &result);
                     if (rc != 0 || result == nullptr)
-                        username = "<user unknown>"; // error, or no passwd entry for this UID
+                        username = std::format("{}", uid); // error, or no passwd entry for this UID
                     username = std::string(pwd.pw_name);
 
                     throw std::runtime_error(std::format(
