@@ -1,12 +1,17 @@
 #pragma once
 #include <array>
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <optional>
+#include <pwd.h>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 
 #include "common/fmt.h"
 #include "common/logging.h"
@@ -43,69 +48,188 @@ namespace pitar
 
         namespace detail
         {
+            inline std::mutex blink_mtx;
+            inline std::thread& blink_thread = *new std::thread;
+            inline std::condition_variable& blink_cv = *new std::condition_variable;
+
+            inline bool initialized = false;
+            inline bool teardown_requested = false;
             inline bool last_blink_ok = true;
-            inline std::optional<BlinkSpeed> current_blink_speed = std::nullopt;
+            inline std::optional<BlinkSpeed> desired_blink_speed;
+            inline std::optional<BlinkSpeed> current_blink_speed;
+
+            inline void do_power_led_blink(const BlinkSpeed& blink_speed) noexcept
+            {
+                bool blink_ok = false;
+
+                try
+                {
+                    // Control the Pi's power LED by writing to sysfs
+                    auto write_led_sysfs = [](const std::string& sysfs_filename,
+                                              const std::string& payload) {
+                        const std::string path = "/sys/class/leds/PWR/" + sysfs_filename;
+                        int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+                        if (fd < 0)
+                            throw std::runtime_error(
+                                std::format("failed to open {} ({})", path, std::strerror(errno)));
+
+                        ssize_t chars_written = ::write(fd, payload.c_str(), payload.size());
+                        ::close(fd);
+                        if (chars_written != static_cast<ssize_t>(payload.size()))
+                            throw std::runtime_error(std::format(
+                                "failed to write full payload to {} (wrote {} of {} chars)", path,
+                                chars_written, payload.size()));
+                    };
+
+                    logging::DebugTimer dbg_timer;
+
+                    try
+                    {
+                        write_led_sysfs("trigger", blink_speed.trigger);
+
+                        if (!blink_speed.ms_on.empty())
+                            write_led_sysfs("delay_on", blink_speed.ms_on);
+
+                        if (!blink_speed.ms_off.empty())
+                            write_led_sysfs("delay_off", blink_speed.ms_off);
+
+                        detail::current_blink_speed = blink_speed;
+                        blink_ok = true;
+
+                        dbg_timer.stop("success");
+                    }
+                    catch (...)
+                    {
+                        blink_ok = false;
+                        dbg_timer.stop("failure");
+                        throw;
+                    }
+
+                    if (blink_ok && !detail::last_blink_ok)
+                        logging::info("Power LED blink speed was configured successfully again");
+                }
+                catch (...)
+                {
+                    detail::last_blink_ok = false;
+                    logging::error("Failed to apply power LED blink speed \"{}\" ({})",
+                                   blink_speed.name, fmt::ex_what());
+                }
+                detail::last_blink_ok = true;
+            }
+
+            inline void worker_fn() noexcept
+            {
+                try
+                {
+                    for (;;)
+                    {
+                        BlinkSpeed next_speed;
+
+                        {
+                            std::unique_lock lock(blink_mtx);
+
+                            blink_cv.wait(lock, [] {
+                                return teardown_requested ||
+                                       (desired_blink_speed.has_value() &&
+                                        current_blink_speed != desired_blink_speed);
+                            });
+
+                            if (teardown_requested)
+                                break;
+
+                            next_speed = std::move(desired_blink_speed.value());
+                            desired_blink_speed.reset();
+                        }
+
+                        do_power_led_blink(next_speed);
+                    }
+                }
+                catch (...)
+                {
+                    logging::error("Blink worker thread stopped unexpectedly ({})", fmt::ex_what());
+                }
+            }
         } // namespace detail
 
         inline void power_led_blink(const BlinkSpeed& blink_speed) noexcept
         {
-            if (detail::current_blink_speed == blink_speed)
-                return;
-
-            // Control the Pi's power LED by writing to sysfs
-            auto write_led_sysfs = [](const std::string& sysfs_filename,
-                                      const std::string& payload) {
-                const std::string path = "/sys/class/leds/PWR/" + sysfs_filename;
-                int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
-                if (fd < 0)
-                    throw std::runtime_error(
-                        std::format("failed to open {} ({})", path, std::strerror(errno)));
-
-                ssize_t chars_written = ::write(fd, payload.c_str(), payload.size());
-                ::close(fd);
-                if (chars_written != static_cast<ssize_t>(payload.size()))
-                    throw std::runtime_error(
-                        std::format("failed to write full payload to {} (wrote {} of {} chars)",
-                                    path, chars_written, payload.size()));
-            };
-
-            bool blink_ok;
-
-            logging::DebugTimer dbg_timer;
-
             try
             {
-                write_led_sysfs("trigger", blink_speed.trigger);
-
-                if (!blink_speed.ms_on.empty())
-                    write_led_sysfs("delay_on", blink_speed.ms_on);
-
-                if (!blink_speed.ms_off.empty())
-                    write_led_sysfs("delay_off", blink_speed.ms_off);
-
-                detail::current_blink_speed = blink_speed;
-                blink_ok = true;
-
-                dbg_timer.stop("success");
+                {
+                    std::lock_guard lock(detail::blink_mtx);
+                    detail::desired_blink_speed = blink_speed;
+                }
+                detail::blink_cv.notify_one();
             }
             catch (...)
             {
-                logging::error("Failed to apply power LED blink speed \"{}\" ({})",
-                               blink_speed.name, fmt::ex_what());
-                blink_ok = false;
-
-                dbg_timer.stop("failure");
+                logging::error("Failed to queue blink_speed \"{}\" ({})", blink_speed.name,
+                               fmt::ex_what());
             }
-
-            if (blink_ok && !detail::last_blink_ok)
-                logging::info("Power LED blink speed was configured successfully again");
-
-            detail::last_blink_ok = blink_ok;
         }
 
         inline void power_led_reset() noexcept
         {
             power_led_blink(speed::None);
+        }
+
+        inline void init() noexcept
+        {
+            try
+            {
+                std::lock_guard lock(detail::blink_mtx);
+
+                if (detail::initialized || detail::teardown_requested)
+                    return;
+
+                // check if pipedald has access to the Pi's power LED
+                if (::access("/sys/class/leds/PWR/trigger", W_OK) != 0)
+                {
+                    int err = errno; // save the error code
+
+                    // try to retrieve the username the process is running under (for the error
+                    // message)
+
+                    uid_t uid = geteuid();
+                    // determine the initial buffer size required by sysconf
+                    long bufsize = sysconf(_SC_GETPW_R_SIZE_MAX);
+                    if (bufsize == -1)
+                        bufsize = 16384; // safe fallback if sysconf returns -1
+
+                    std::vector<char> buf(static_cast<size_t>(bufsize));
+                    passwd pwd{};
+                    passwd* result = nullptr;
+                    std::string username;
+
+                    const int rc = getpwuid_r(uid, &pwd, buf.data(), buf.size(), &result);
+                    if (rc != 0 || result == nullptr)
+                        username = "<user unknown>"; // error, or no passwd entry for this UID
+                    username = std::string(pwd.pw_name);
+
+                    throw std::runtime_error(std::format(
+                        "cannot access /sys/class/leds/PWR/trigger as current user \"{}\" ({})",
+                        username, strerror(err)));
+                }
+
+                try
+                {
+                    detail::blink_thread = std::thread(detail::worker_fn);
+                    detail::initialized = true;
+                }
+                catch (...)
+                {
+                    throw std::runtime_error(
+                        std::format("failed to start worker thread ({})", fmt::ex_what()));
+                }
+            }
+            catch (...)
+            {
+                logging::error(
+                    "Failed to initialize \"blink\" module ({}). Pitar will not be able to control "
+                    "the Pi's power LED to signal a pending low-battery shutdown. Please reinstall "
+                    "Pitar and restart your Raspberry Pi to try again.",
+                    fmt::ex_what());
+            }
         }
     } // namespace blink
 } // namespace pitar

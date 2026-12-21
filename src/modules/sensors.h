@@ -93,6 +93,7 @@ namespace pitar
                     // initial poll is done here on the caller's thread (PiPedal) so Pitar's worker
                     // thread starts out with correct sensor data in the event queue
                     detail::poll_sensors();
+                    detail::initialized = true;
                 }
                 catch (...)
                 {
@@ -101,7 +102,7 @@ namespace pitar
             }
             catch (...)
             {
-                logging::error("Sensors init failed ({})", fmt::ex_what());
+                logging::error("Failed to initialize \"sensors\" module ({})", fmt::ex_what());
             }
         }
 
