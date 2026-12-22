@@ -30,11 +30,17 @@ try:
             print_help()
             sys.exit(0)
 
-        cleaned_args: list[str] = []
-        for arg in sys.argv[1:]:
-            cleaned_args.extend(shlex.split(arg))
+        args: list[str] = []
+        if len(sys.argv) == 2:
+            for arg in sys.argv[1:]:
+                args.extend(shlex.split(arg))
+        else:
+            args = [str(arg) for arg in sys.argv[1:]]
 
-        cmd, *args = cleaned_args
+        print(args)
+        sys.exit(1)
+
+        cmd, *args = args
 
         if command_data := COMMANDS.get(cmd):
             command = command_data[0]
