@@ -1,3 +1,4 @@
+import shlex
 import sys
 from collections.abc import Callable
 
@@ -29,9 +30,11 @@ try:
             print_help()
             sys.exit(0)
 
-        args = sys.argv[1].split(' ')
-        cmd = args[0]
-        args = [arg for arg in args[1:] if arg]
+        cleaned_args: list[str] = []
+        for arg in sys.argv[1:]:
+            cleaned_args.extend(shlex.split(arg))
+
+        cmd, *args = cleaned_args
 
         if command_data := COMMANDS.get(cmd):
             command = command_data[0]
