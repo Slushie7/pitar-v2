@@ -462,23 +462,28 @@ namespace pitar
         {
             // check for overlapping button presses
             auto& opposite = e.button == EventButton::Left ? gpio::btn_right : gpio::btn_left;
+
+            auto opposite_overlapping = [&opposite, &e](const ButtonPressedEvent& o) {
+                // checks whether ButtonPressedEvent is `opposite` and overlaps temporally with `e`
+                return o.button == opposite.get_event_button() &&
+                       (o.released_at.has_value() && e.pressed_at <= o.released_at.value()) &&
+                       o.pressed_at <= e.released_at.value();
+            };
+
             if (opposite.is_pressed() ||
-                // opposite button's ButtonPressEvent is in the event queue somewhere
-                events::event_exists<ButtonPressedEvent>(
-                    &current_batch, [&opposite, &e](const ButtonPressedEvent& o) {
-                        return o.button == opposite.get_event_button() &&
-                               o.pressed_at >= e.pressed_at;
-                    }))
+                (e.released_at.has_value() &&
+                 // check if a ButtonPressedEvent for `opposite` exists in the queue with an
+                 // overlapping press/release time
+                 events::event_exists<ButtonPressedEvent>(&current_batch, opposite_overlapping)))
             {
+                // disable automatic low-battery shutdown
                 abort_pending_shutdown();
                 disable_low_bat_shutdown();
 
-                // abort the other button's ISR and nullify any ISR events it may have generated
+                // abort the other button's ISR and nullify any overlapping press events it may have
+                // generated
                 opposite.abort_isr_event();
-                events::nullify_events<ButtonPressedEvent>(
-                    &current_batch, [&opposite](const ButtonPressedEvent& o) {
-                        return o.button == opposite.get_event_button();
-                    });
+                events::nullify_events<ButtonPressedEvent>(&current_batch, opposite_overlapping);
                 return;
             }
         }
