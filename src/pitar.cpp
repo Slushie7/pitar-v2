@@ -246,10 +246,6 @@ namespace pitar
     {
         ++pending::input_volume_generation;
         ++pending::noise_gate_generation;
-        pending::input_volume.reset();
-        pending::noise_gate.reset();
-        timers::commit_volume_at.reset();
-        timers::commit_noise_gate_at.reset();
     }
 
     //==============================
@@ -390,6 +386,8 @@ namespace pitar
                 logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
             }
         }
+
+        pending_var.reset();
     }
 
     static void pedal_or_pedalboard_changed(bool resync)
