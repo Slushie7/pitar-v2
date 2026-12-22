@@ -114,11 +114,6 @@ else
 fi
 
 # --- Rebuild ---
-if [[ "$PATCH_ONLY" == false ]]; then
-    step "Removing build directory"
-    rm -rf build
-fi
-
 step "Reverting patches"
 git restore .
 git clean -fd -- src/
@@ -154,6 +149,10 @@ if [[ "$PATCH_ONLY" == true ]]; then
     fi
     exit 0
 fi
+
+# Done only after patching succeeds, so a failed or declined patch step keeps the old build
+step "Removing build directory"
+rm -rf build
 
 if [[ "$CROSS" == false ]]; then
     step "Running init.sh"
