@@ -8,12 +8,12 @@ namespace pitar
 {
     namespace fmt
     {
-        inline std::chrono::seconds to_sec(auto duration)
+        inline std::chrono::seconds to_sec(auto duration) noexcept
         {
             return std::chrono::duration_cast<std::chrono::seconds>(duration);
         }
 
-        inline std::chrono::milliseconds to_ms(auto duration)
+        inline std::chrono::milliseconds to_ms(auto duration) noexcept
         {
             return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
         }
@@ -27,6 +27,7 @@ namespace pitar
 
             if (dest.size())
             {
+                // append to existing string
                 dest.reserve(dest.size() + sep.size() + msg.size());
                 dest.append(sep);
                 dest.append(msg);

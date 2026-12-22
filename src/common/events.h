@@ -68,6 +68,7 @@ namespace pitar
         {
             EventButton button;
             std::chrono::milliseconds duration_pressed;
+            std::optional<std::chrono::steady_clock::time_point> pressed_at;
         };
 
         enum class EventPot

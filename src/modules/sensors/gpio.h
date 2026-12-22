@@ -174,20 +174,20 @@ namespace pitar
                 };
 
             private:
+                using clock = std::chrono::steady_clock;
+
                 events::EventButton event_button;
                 Trigger trigger = Trigger::OnPress;
                 bool pressed = false;
-                std::chrono::steady_clock::time_point first_pressed;
+                // post-debouncing
+                std::optional<clock::time_point> pressed_at = std::nullopt;
+                // post-debouncing
+                std::optional<clock::time_point> released_at = std::nullopt;
+                // first high sample of a press that hasn't been debounced yet
+                std::optional<clock::time_point> first_pressed = std::nullopt;
                 // first low sample of a release that hasn't been debounced yet
-                std::optional<std::chrono::steady_clock::time_point> first_released;
+                std::optional<clock::time_point> first_released = std::nullopt;
                 bool isr_triggered = false;
-
-                std::chrono::milliseconds ms_since_first_pressed(
-                    std::chrono::steady_clock::time_point time_pt =
-                        std::chrono::steady_clock::now()) const
-                {
-                    return fmt::to_ms(time_pt - first_pressed);
-                }
 
             public:
                 Button(const std::string& name_, std::uint8_t mcp_ch_,
@@ -204,7 +204,7 @@ namespace pitar
                 bool is_pressed() const noexcept
                 {
                     std::lock_guard lock(gpio_mtx);
-                    return enabled && pressed;
+                    return enabled && pressed_at.has_value();
                 }
 
                 ButtonState get_state() const noexcept
@@ -212,7 +212,8 @@ namespace pitar
                     std::lock_guard lock(gpio_mtx);
 
                     const auto duration_pressed =
-                        pressed ? ms_since_first_pressed() : std::chrono::milliseconds{0};
+                        pressed ? fmt::to_ms(clock::now() - pressed_at.value()) : fmt::to_ms(0);
+
                     return ButtonState{enabled, pressed, duration_pressed};
                 }
 
@@ -238,76 +239,75 @@ namespace pitar
                     if (current_value > 0.25 && current_value < 0.75)
                     {
                         // indeterminate button state - skip this read
-                        if constexpr (logging::DEBUG_ENABLED)
-                            // treat this as a reportable error
-                            throw std::runtime_error("indeterminate button state");
-                        else
-                            return;
+                        logging::debug("Indeterminate button state for {}", name);
+                        return;
                     }
 
-                    const auto now = std::chrono::steady_clock::now();
-
-                    auto add_pressed_event = [this](std::chrono::milliseconds duration_pressed) {
-                        events::add_event(
-                            events::ButtonPressedEvent{event_button, duration_pressed});
-                    };
+                    const auto now = clock::now();
 
                     if (current_value >= 0.5) // currently pressed
                     {
-                        // a high sample cancels a pending release
-                        first_released.reset();
-
-                        if (!pressed) // unpressed -> pressed
+                        if (!first_pressed.has_value())
                         {
-                            // reset the debounce and ISR conditions
+                            // first press (start waiting for debounce period to finish)
                             first_pressed = now;
+                            pressed_at.reset();
                             isr_triggered = false;
+                        }
+                        else if (!pressed_at.has_value() &&
+                                 now - first_pressed.value() >= BTN_DEBOUNCE)
+                        {
+                            // debounce period completed - consider button pressed
+                            pressed_at = now;
                             pressed = true;
-                        }
-                        else if (trigger == Trigger::OnPress && !isr_triggered)
-                        {
-                            // continued press - check conditions for ISR
-
-                            auto ms_since_pressed = ms_since_first_pressed(now);
-
-                            if (ms_since_pressed >= BTN_DEBOUNCE)
+                            if (trigger == Trigger::OnPress && !isr_triggered)
                             {
-                                // debounce time passed and still pressed - fire ISR
                                 isr_triggered = true;
-                                add_pressed_event(ms_since_pressed);
+                                events::add_event(
+                                    events::ButtonPressedEvent{event_button, fmt::to_ms(0), now});
                             }
                         }
+                        // cancel any pending release
+                        first_released.reset();
+                        released_at.reset();
                     }
-                    else if (pressed) // note: pressed still holds state from last read: button was
-                                      // pressed, but has been released (pressed -> unpressed)
+                    else // currently unpressed
                     {
-                        // the release counts once the button has read low for BTN_DEBOUNCE
-                        if (!first_released.has_value())
-                            first_released = now;
-                        else if (now - first_released.value() >= BTN_DEBOUNCE) // debounce complete
+                        if (pressed_at.has_value())
                         {
-                            // time between first_pressed and first_released
-                            auto ms_pressed = ms_since_first_pressed(first_released.value());
-
-                            if (trigger == Trigger::OnRelease && !isr_triggered &&
-                                ms_pressed >= BTN_DEBOUNCE)
+                            if (!first_released.has_value()) // pressed -> unpressed
                             {
-                                // Trigger::OnRelease
-                                isr_triggered = true;
-                                add_pressed_event(ms_pressed);
+                                // initial release (start waiting for debounce period to finish)
+                                first_released = now;
                             }
-
-                            pressed = false;
-                            first_released.reset();
+                            else if (!released_at.has_value() &&
+                                     now - first_released.value() >= BTN_DEBOUNCE)
+                            {
+                                // debounce period completed - consider button released
+                                released_at = now;
+                                if (trigger == Trigger::OnRelease && !isr_triggered)
+                                {
+                                    isr_triggered = true;
+                                    events::add_event(events::ButtonPressedEvent{
+                                        event_button, fmt::to_ms(now - pressed_at.value()),
+                                        pressed_at.value()});
+                                }
+                            }
                         }
+                        // cancel any pending press
+                        first_pressed.reset();
+                        pressed = false;
                     }
                 }
 
                 virtual void reset_state(const std::unique_lock<std::mutex>& lock) noexcept override
                 {
                     AnalogChannel::reset_state(lock);
+
                     pressed = false;
-                    first_pressed = {};
+                    pressed_at.reset();
+                    released_at.reset();
+                    first_pressed.reset();
                     first_released.reset();
                     isr_triggered = false;
                 }

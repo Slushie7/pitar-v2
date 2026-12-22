@@ -460,12 +460,14 @@ namespace pitar
         // check for left+right button low bat shutdown override
         if (e.button == EventButton::Left || e.button == EventButton::Right)
         {
+            // check for overlapping button presses
             auto& opposite = e.button == EventButton::Left ? gpio::btn_right : gpio::btn_left;
             if (opposite.is_pressed() ||
                 // opposite button's ButtonPressEvent is in the event queue somewhere
                 events::event_exists<ButtonPressedEvent>(
-                    &current_batch, [&opposite](const ButtonPressedEvent& o) {
-                        return o.button == opposite.get_event_button();
+                    &current_batch, [&opposite, &e](const ButtonPressedEvent& o) {
+                        return o.button == opposite.get_event_button() &&
+                               o.pressed_at >= e.pressed_at;
                     }))
             {
                 abort_pending_shutdown();
