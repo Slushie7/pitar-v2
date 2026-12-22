@@ -161,7 +161,7 @@ set (PITAR_SOURCES
 
     # common
     common/config.h common/fmt.h
-    common/logging.h common/ioConfig.h common/pitarVersion.h.in common/screens.h
+    common/logging.h common/ioConfig.h common/module.h common/pitarVersion.h.in common/screens.h
 
     # modules/sensors
     modules/sensors/gpio.h modules/sensors/power.h

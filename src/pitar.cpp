@@ -18,6 +18,7 @@
 #include "common/fmt.h"
 #include "common/ioConfig.h"
 #include "common/logging.h"
+#include "common/module.h"
 #include "common/screens.h"
 #include "modules/blink.h"
 #include "modules/epd.h"
@@ -30,7 +31,7 @@ namespace pitar
     using clock = std::chrono::steady_clock;
 
     static std::atomic<bool> started_flag = false;
-    static std::atomic<bool> teardown_flag = false;
+    static std::atomic<bool> teardown_requested = false;
 
     static std::thread& main_thread = *new std::thread;
 
@@ -690,13 +691,9 @@ namespace pitar
         else
             blink::power_led_blink(blink::speed::Medium);
 
-        if (battery_state.has_value())
-            logging::info("Low battery ({}%): shutdown in {} second{}...",
-                          battery_state->charge_level, seconds_remaining,
-                          seconds_remaining == 1 ? "" : "s");
-        else
-            logging::info("Low battery (charge unknown): shutdown in {} second{}...",
-                          seconds_remaining, seconds_remaining == 1 ? "" : "s");
+        logging::info("Low battery ({}): shutdown in {} second{}...",
+                      events::BatteryState::display_charge(battery_state), seconds_remaining,
+                      seconds_remaining == 1 ? "" : "s");
 
         // update the EPD to show the time remaining
         epd::update_screen(screen::ShutdownPending(seconds_remaining, battery_state));
@@ -837,9 +834,9 @@ namespace pitar
                     std::unique_lock lock(events_mtx);
 
                     events_cv.wait_until(lock, next_wake_at(),
-                                         [] { return teardown_flag.load() || has_events(); });
+                                         [] { return teardown_requested.load() || has_events(); });
 
-                    if (teardown_flag.load())
+                    if (teardown_requested.load())
                         break;
 
                     current_batch.clear();
@@ -943,63 +940,43 @@ namespace pitar
             pipedal_model = &pipedal_model_;
             pipedal_mtx = &pipedal_mtx_;
 
-            try
-            {
-                main_thread = std::thread(worker_fn);
-            }
-            catch (...)
-            {
-                throw std::runtime_error(
-                    std::format("failed to start worker thread ({})", fmt::ex_what()));
-            }
+            module::try_start_worker("Main", main_thread, worker_fn);
 
             started_flag.store(true);
         }
         catch (...)
         {
-            logging::error("Pitar failed to start ({})", fmt::ex_what());
+            module::log_init_failure("Main", fmt::ex_what());
         }
     }
 
     void close(bool join_worker) noexcept
     {
-        std::unique_lock lock(events::events_mtx);
-
-        teardown_flag.store(true);
-
-        if (join_worker && main_thread.joinable())
+        try
         {
-            try
-            {
-                lock.unlock();
-                events::events_cv.notify_one();
-                main_thread.join();
-                lock.lock();
-            }
-            catch (...)
-            {
-                logging::error("Failed to join worker thread. Aborting PiPedal ({})",
-                               fmt::ex_what());
-                try
-                {
-                    if (!lock.owns_lock())
-                        lock.lock();
-                }
-                catch (...)
-                {
-                }
-                module_teardown();
-                std::abort();
-            }
-        }
+            std::unique_lock lock(events::events_mtx);
 
-        pipedal_model = nullptr;
-        pipedal_mtx = nullptr;
+            teardown_requested.store(true);
+
+            if (join_worker)
+            {
+                bool t; // temp bool for try_stop_worker (main thread uses an atomic
+                        // teardown_requested)
+                module::try_stop_worker("Main", lock, t, events::events_cv, main_thread);
+            }
+
+            pipedal_model = nullptr;
+            pipedal_mtx = nullptr;
+        }
+        catch (...)
+        {
+            module::log_teardown_failure("Main", fmt::ex_what());
+        }
     }
 
     void on_pedalboard_changed() noexcept
     {
-        if (!started_flag.load() || teardown_flag.load())
+        if (!started_flag.load() || teardown_requested.load())
             return;
 
         // invalidate any pending pedal value commits
@@ -1010,7 +987,7 @@ namespace pitar
 
     void on_pedal_value_changed() noexcept
     {
-        if (!started_flag.load() || teardown_flag.load())
+        if (!started_flag.load() || teardown_requested.load())
             return;
 
         events::add_event(events::PedalValueChangedEvent{});
@@ -1018,7 +995,7 @@ namespace pitar
 
     void on_update_status_changed(const pipedal::UpdateStatus& pipedal_upgrade_status) noexcept
     {
-        if (!started_flag.load() || teardown_flag.load())
+        if (!started_flag.load() || teardown_requested.load())
             return;
 
         try
@@ -1027,8 +1004,8 @@ namespace pitar
             // worker
             if (pipedal_upgrade_status.IsValid())
             {
-                // follow PiPedal's update policy. (UpdateStatus::UpdateAvailable() isn't used: in
-                // PiPedal v2.0.111 its ReleaseOrBeta case falls through to false)
+                // follow PiPedal's update policy. (UpdateStatus::UpdateAvailable() isn't used:
+                // in PiPedal v2.0.111 its ReleaseOrBeta case falls through to false)
                 const pipedal::UpdateRelease* release = nullptr;
                 switch (pipedal_upgrade_status.UpdatePolicy())
                 {

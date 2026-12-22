@@ -23,9 +23,7 @@ namespace pitar
 
         namespace detail
         {
-            // Wraps a format string together with the source location of the call site.
-            // The converting constructor is what captures the location - default arguments
-            // are evaluated at the point of call, which is the whole trick.
+            // Wraps a format string together with the source location of the call site
             template <typename... Args> struct format_with_loc
             {
                 std::format_string<Args...> fmt_str;
@@ -39,6 +37,7 @@ namespace pitar
                 }
             };
 
+            // Given a string, returns everything immediately after "/src/"
             inline constexpr std::string_view short_file_name(std::string_view file_name) noexcept
             {
                 const size_t src = file_name.find("/src/");
@@ -47,6 +46,8 @@ namespace pitar
                 return file_name.substr(src + 5);
             }
 
+            // Returns a formatted file name, line number, and function name for the given
+            // source_location. e.g. "common/logging.h:50 (location_str)"
             inline std::string location_str(std::source_location loc) noexcept
             {
                 try

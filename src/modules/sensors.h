@@ -7,6 +7,7 @@
 
 #include "common/fmt.h"
 #include "common/logging.h"
+#include "common/module.h"
 #include "sensors/gpio.h"
 #include "sensors/power.h"
 
@@ -87,70 +88,35 @@ namespace pitar
                 gpio::init();
                 power::init();
 
-                try
-                {
-                    detail::sensors_thread = std::thread(detail::worker_fn);
-                    // initial poll is done here on the caller's thread (PiPedal) so Pitar's worker
-                    // thread starts out with correct sensor data in the event queue
-                    detail::poll_sensors();
-                }
-                catch (...)
-                {
-                    logging::error("failed to start worker thread ({})", fmt::ex_what());
-                }
+                module::try_start_worker("Sensors", detail::sensors_thread, detail::worker_fn);
+
+                // initial poll is done here on the caller's thread (PiPedal) so Pitar's worker
+                // thread starts out with the correct sensor data in the event queue
+                detail::poll_sensors();
+
+                detail::initialized = true;
             }
             catch (...)
             {
-                logging::error("Sensors init failed ({})", fmt::ex_what());
+                module::log_init_failure("Sensors", fmt::ex_what());
             }
         }
 
         inline void teardown() noexcept
         {
-            bool abort = false;
-
             try
             {
                 std::unique_lock lock(detail::sensors_mtx);
 
-                detail::teardown_requested = true;
-
-                std::string err;
-
-                if (detail::sensors_thread.joinable())
-                {
-                    try
-                    {
-                        lock.unlock();
-                        detail::sensors_cv.notify_one();
-                        detail::sensors_thread.join();
-                        lock.lock();
-                    }
-                    catch (...)
-                    {
-                        abort = true;
-                        fmt::str_join(
-                            err, std::format("failed to join worker thread ({})", fmt::ex_what()));
-                    }
-                }
-
-                if (!lock.owns_lock())
-                    lock.lock();
+                module::try_stop_worker("Sensors", lock, detail::teardown_requested,
+                                        detail::sensors_cv, detail::sensors_thread);
 
                 gpio::teardown();
                 power::teardown();
-
-                if (!err.empty())
-                    throw std::runtime_error(err);
             }
             catch (...)
             {
-                logging::error("Sensors teardown failed ({})", fmt::ex_what());
-                if (abort)
-                {
-                    logging::error("Aborting PiPedal");
-                    std::abort();
-                }
+                module::log_teardown_failure("Sensors", fmt::ex_what());
             }
         }
     } // namespace sensors
