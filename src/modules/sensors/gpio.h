@@ -263,8 +263,8 @@ namespace pitar
                             if (trigger == Trigger::OnPress && !isr_triggered)
                             {
                                 isr_triggered = true;
-                                events::add_event(
-                                    events::ButtonPressedEvent{event_button, fmt::to_ms(0), now});
+                                events::add_event(events::ButtonPressedEvent{
+                                    event_button, fmt::to_ms(0), now, std::nullopt});
                             }
                         }
                         // cancel any pending release
@@ -290,7 +290,7 @@ namespace pitar
                                     isr_triggered = true;
                                     events::add_event(events::ButtonPressedEvent{
                                         event_button, fmt::to_ms(now - pressed_at.value()),
-                                        pressed_at.value()});
+                                        pressed_at.value(), now});
                                 }
                             }
                         }
