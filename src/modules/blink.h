@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <fcntl.h>
@@ -36,7 +37,7 @@ namespace pitar
         namespace speed
         {
             inline const std::array<const BlinkSpeed, 4> blink_speeds = {
-                BlinkSpeed{"None", "default", "", ""}, BlinkSpeed{"Slow", "timer", "150", "850"},
+                BlinkSpeed{"None", "none", "", ""}, BlinkSpeed{"Slow", "timer", "150", "850"},
                 BlinkSpeed{"Medium", "timer", "150", "350"},
                 BlinkSpeed{"Fast", "timer", "150", "150"}};
 
@@ -57,6 +58,11 @@ namespace pitar
             inline bool last_blink_ok = true;
             inline const BlinkSpeed* desired_blink_speed = nullptr;
             inline const BlinkSpeed* current_blink_speed = nullptr;
+
+            inline bool trigger_is_writeable() noexcept
+            {
+                return ::access("/sys/class/leds/PWR/trigger", W_OK) == 0;
+            }
 
             inline void do_power_led_blink(const BlinkSpeed* new_speed) noexcept
             {
@@ -85,11 +91,31 @@ namespace pitar
 
                     write_led_sysfs("trigger", blink_speed.trigger);
 
+                    // writing to the power LED sysfs file as pipedald is possible due to the udev
+                    // rule installed by Pitar, but writing to it will trigger the kernel to reset
+                    // its permissions and reload udev rules. For this reason, wait up to 300ms
+                    // between each power LED sysfs write so the kernel has time to re-apply the
+                    // udev rules
+
+                    auto wait_for_access = [] {
+                        auto max_time =
+                            std::chrono::steady_clock::now() + std::chrono::milliseconds{300};
+                        while (!trigger_is_writeable() &&
+                               std::chrono::steady_clock::now() < max_time)
+                            std::this_thread::sleep_for(std::chrono::milliseconds{25});
+                    };
+
                     if (!blink_speed.ms_on.empty())
+                    {
+                        wait_for_access();
                         write_led_sysfs("delay_on", blink_speed.ms_on);
+                    }
 
                     if (!blink_speed.ms_off.empty())
+                    {
+                        wait_for_access();
                         write_led_sysfs("delay_off", blink_speed.ms_off);
+                    }
 
                     current_blink_speed = &blink_speed;
                     blink_ok = true;
@@ -183,7 +209,7 @@ namespace pitar
                     return;
 
                 // check if pipedald has access to the Pi's power LED
-                if (::access("/sys/class/leds/PWR/trigger", W_OK) != 0)
+                if (!detail::trigger_is_writeable())
                 {
                     int err = errno; // save the error code
 
