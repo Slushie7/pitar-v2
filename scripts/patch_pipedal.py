@@ -37,9 +37,6 @@ try:
         else:
             args = [str(arg) for arg in sys.argv[1:]]
 
-        print(args)
-        sys.exit(1)
-
         cmd, *args = args
 
         if command_data := COMMANDS.get(cmd):
