@@ -350,7 +350,7 @@ def patch_pipedal(*args) -> None:
         global PITAR_DIR, PIPEDAL_DIR
         PITAR_DIR = parse_dir('pitar-dir', parsed_args[0])
         PIPEDAL_DIR = parse_dir('pipedal-dir', parsed_args[1])
-    elif args:
+    elif parsed_args:
         # unprocessed args exist
         raise ArgumentError(f'Invalid argument count ({len(parsed_args)}). Args are {pretty_list(parsed_args)}')
 
