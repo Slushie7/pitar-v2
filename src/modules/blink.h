@@ -86,8 +86,6 @@ namespace pitar
                                 chars_written, payload.size()));
                     };
 
-                    write_led_sysfs(SYSFS_LED_TRIGGER, blink_speed.trigger);
-
                     // writing to the power LED sysfs file as pipedald is possible due to the udev
                     // rule installed by Pitar, but writing to it will trigger the kernel to reset
                     // its permissions and reload udev rules. For this reason, wait up to 300ms
@@ -101,6 +99,9 @@ namespace pitar
                                std::chrono::steady_clock::now() < max_time)
                             std::this_thread::sleep_for(std::chrono::milliseconds{25});
                     };
+
+                    wait_for_access(SYSFS_LED_TRIGGER);
+                    write_led_sysfs(SYSFS_LED_TRIGGER, blink_speed.trigger);
 
                     try
                     {
