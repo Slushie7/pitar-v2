@@ -1,25 +1,32 @@
 #pragma once
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <source_location>
+#include <stdexcept>
 #include <string_view>
 
 namespace pitar
 {
     namespace fmt
     {
-        inline std::chrono::seconds to_sec(auto duration) noexcept
+        inline constexpr std::chrono::seconds to_sec(auto duration) noexcept
         {
             return std::chrono::duration_cast<std::chrono::seconds>(duration);
         }
 
-        inline std::chrono::milliseconds to_ms(auto duration) noexcept
+        inline constexpr std::chrono::milliseconds to_ms(auto duration) noexcept
         {
             return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
         }
 
+        inline constexpr std::chrono::milliseconds to_ms(int count) noexcept
+        {
+            return std::chrono::milliseconds{count};
+        }
+
         inline constexpr void str_join(std::string& dest, std::string_view msg,
-                                       std::string_view sep = "; ")
+                                         std::string_view sep = "; ")
         {
             if (msg.empty())
                 // nothing to add
@@ -38,15 +45,17 @@ namespace pitar
 
         inline constexpr std::string str_truncate(std::string_view s, std::size_t max_len)
         {
+            if (max_len < 3)
+                throw std::logic_error("max_len must be >= 3");
+
             std::string truncated = std::string(s);
 
             // max length including ellipsis
             if (truncated.length() > max_len)
             {
                 // truncate and add ellipsis
-                const auto dots = std::min(max_len, std::size_t{3});
-                truncated.resize(max_len - dots);
-                truncated.append(dots, '.');
+                truncated.resize(std::max(static_cast<std::size_t>(0), max_len - 3));
+                truncated += "...";
             }
 
             return truncated;

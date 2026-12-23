@@ -205,7 +205,7 @@ namespace pitar
 
                     const auto duration_pressed =
                         pressed_at.has_value() ? fmt::to_ms(clock::now() - pressed_at.value())
-                                               : std::chrono::milliseconds{0};
+                                               : fmt::to_ms(0);
 
                     return ButtonState{enabled, pressed_at.has_value(), duration_pressed};
                 }
@@ -262,7 +262,7 @@ namespace pitar
                             {
                                 isr_triggered = true;
                                 events::add_event(events::ButtonPressedEvent{
-                                    event_button, std::chrono::milliseconds{0}, now, std::nullopt});
+                                    event_button, fmt::to_ms(0), now, std::nullopt});
                             }
                         }
                         // cancel any pending release
