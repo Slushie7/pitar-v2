@@ -97,7 +97,7 @@ namespace pitar
                             std::chrono::steady_clock::now() + std::chrono::milliseconds{300};
                         while (::access(path.c_str(), W_OK) != 0 &&
                                std::chrono::steady_clock::now() < max_time)
-                            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+                            std::this_thread::sleep_for(std::chrono::milliseconds{5});
                     };
 
                     wait_for_access(SYSFS_LED_TRIGGER);
