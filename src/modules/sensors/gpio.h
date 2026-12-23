@@ -179,11 +179,8 @@ namespace pitar
             private:
                 events::EventButton event_button;
                 Trigger trigger = Trigger::OnPress;
-                bool pressed = false;
                 // post-debouncing
                 std::optional<clock::time_point> pressed_at = std::nullopt;
-                // post-debouncing
-                std::optional<clock::time_point> released_at = std::nullopt;
                 // first high sample of a press that hasn't been debounced yet
                 std::optional<clock::time_point> first_pressed = std::nullopt;
                 // first low sample of a release that hasn't been debounced yet
@@ -202,21 +199,15 @@ namespace pitar
                     return "Button";
                 }
 
-                bool is_pressed() const noexcept
-                {
-                    std::lock_guard lock(gpio_mtx);
-                    return enabled && pressed_at.has_value();
-                }
-
                 ButtonState get_state() const noexcept
                 {
                     std::lock_guard lock(gpio_mtx);
 
                     const auto duration_pressed =
-                        pressed ? fmt::to_ms(clock::now() - pressed_at.value())
-                                : std::chrono::milliseconds{0};
+                        pressed_at.has_value() ? fmt::to_ms(clock::now() - pressed_at.value())
+                                               : std::chrono::milliseconds{0};
 
-                    return ButtonState{enabled, pressed, duration_pressed};
+                    return ButtonState{enabled, pressed_at.has_value(), duration_pressed};
                 }
 
                 events::EventButton get_event_button() const noexcept
@@ -267,7 +258,6 @@ namespace pitar
                         {
                             // debounce period completed - consider button pressed
                             pressed_at = now;
-                            pressed = true;
                             if (trigger == Trigger::OnPress && !isr_triggered)
                             {
                                 isr_triggered = true;
@@ -277,7 +267,6 @@ namespace pitar
                         }
                         // cancel any pending release
                         first_released.reset();
-                        released_at.reset();
                     }
                     else // currently unpressed
                     {
@@ -287,7 +276,6 @@ namespace pitar
                                 first_released = now;
                             else if (now - first_released.value() >= BTN_DEBOUNCE)
                             {
-                                released_at = now;
                                 if (trigger == Trigger::OnRelease && !isr_triggered)
                                 {
                                     isr_triggered = true;
@@ -301,10 +289,7 @@ namespace pitar
 
                         // only once there's no press, or its release is confirmed
                         if (!pressed_at.has_value())
-                        {
                             first_pressed.reset();
-                            pressed = false;
-                        }
                     }
                 }
 
@@ -312,9 +297,7 @@ namespace pitar
                 {
                     AnalogChannel::reset_state(lock);
 
-                    pressed = false;
                     pressed_at.reset();
-                    released_at.reset();
                     first_pressed.reset();
                     first_released.reset();
                     isr_triggered = false;
