@@ -40,6 +40,7 @@ namespace pitar
         blink::power_led_reset();
         epd::teardown();
         sensors::teardown();
+        blink::teardown();
     }
 
     //============================
@@ -827,6 +828,7 @@ namespace pitar
         try
         {
             // initialize the other modules before continuing
+            blink::init();
             sensors::init();
             epd::init();
 
