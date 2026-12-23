@@ -102,16 +102,27 @@ namespace pitar
                             std::this_thread::sleep_for(std::chrono::milliseconds{25});
                     };
 
-                    if (!blink_speed.ms_on.empty())
+                    try
                     {
-                        wait_for_access(SYSFS_LED_DELAY_ON);
-                        write_led_sysfs(SYSFS_LED_DELAY_ON, blink_speed.ms_on);
-                    }
+                        if (!blink_speed.ms_on.empty())
+                        {
+                            wait_for_access(SYSFS_LED_DELAY_ON);
+                            write_led_sysfs(SYSFS_LED_DELAY_ON, blink_speed.ms_on);
+                        }
 
-                    if (!blink_speed.ms_off.empty())
+                        if (!blink_speed.ms_off.empty())
+                        {
+                            wait_for_access(SYSFS_LED_DELAY_OFF);
+                            write_led_sysfs(SYSFS_LED_DELAY_OFF, blink_speed.ms_off);
+                        }
+                    }
+                    catch (...)
                     {
-                        wait_for_access(SYSFS_LED_DELAY_OFF);
-                        write_led_sysfs(SYSFS_LED_DELAY_OFF, blink_speed.ms_off);
+                        // If the write to SYSFS_LED_TRIGGER succeeded, but delay_on/delay_off
+                        // failed, power LED is left in an indeterminate state. Make sure the next
+                        // power_led_blink call takes effect by clearing current_blink_speed.
+                        current_blink_speed = nullptr;
+                        throw;
                     }
 
                     current_blink_speed = &blink_speed;
