@@ -466,12 +466,12 @@ namespace pitar
             auto opposite_overlapping = [&opposite, &e](const ButtonPressedEvent& o) {
                 // checks whether ButtonPressedEvent is `opposite` and overlaps temporally with `e`
                 return o.button == opposite.get_event_button() &&
-                       (o.released_at.has_value() && e.pressed_at <= o.released_at.value()) &&
-                       o.pressed_at <= e.released_at.value();
+                       (o.released_at.has_value() && e.pressed_at < o.released_at.value()) &&
+                       o.pressed_at < e.released_at.value();
             };
 
-            if (opposite.is_pressed() ||
-                (e.released_at.has_value() &&
+            if (e.released_at.has_value() &&
+                (opposite.pressed_before(e.released_at.value()) ||
                  // check if a ButtonPressedEvent for `opposite` exists in the queue with an
                  // overlapping press/release time
                  events::event_exists<ButtonPressedEvent>(&current_batch, opposite_overlapping)))

@@ -27,11 +27,13 @@ namespace pitar
     {
         namespace detail
         {
+            using clock = std::chrono::steady_clock;
+
             inline std::mutex gpio_mtx;
             inline std::uint16_t analog_mask = 0xFFF;
             inline lgpio::SPIDevice mcp3208;
 
-            inline constexpr auto BTN_DEBOUNCE = std::chrono::milliseconds(25);
+            inline constexpr auto BTN_DEBOUNCE = std::chrono::milliseconds(20);
             inline constexpr auto ADC_READ_ATTEMPTS = 2;
 
             struct AnalogState
@@ -90,7 +92,8 @@ namespace pitar
             protected:
                 // Read the analog channel and fire its ISR if appropriate. Throws
                 // std::runtime_error on read or ISR failure.
-                virtual void update_state(const std::unique_lock<std::mutex>&) = 0;
+                virtual void update_state(const std::unique_lock<std::mutex>&,
+                                          const clock::time_point) = 0;
 
                 // Reads the ADC channel for the AnalogChannel and returns the result, normalized to
                 // the range [0.0, 1.0]
@@ -174,8 +177,6 @@ namespace pitar
                 };
 
             private:
-                using clock = std::chrono::steady_clock;
-
                 events::EventButton event_button;
                 Trigger trigger = Trigger::OnPress;
                 bool pressed = false;
@@ -212,7 +213,8 @@ namespace pitar
                     std::lock_guard lock(gpio_mtx);
 
                     const auto duration_pressed =
-                        pressed ? fmt::to_ms(clock::now() - pressed_at.value()) : fmt::to_ms(0);
+                        pressed ? fmt::to_ms(clock::now() - pressed_at.value())
+                                : std::chrono::milliseconds{0};
 
                     return ButtonState{enabled, pressed, duration_pressed};
                 }
@@ -222,6 +224,13 @@ namespace pitar
                     return event_button;
                 }
 
+                // True if the button is down now, and went down before `t`
+                bool pressed_before(clock::time_point t) const noexcept
+                {
+                    std::lock_guard lock(gpio_mtx);
+                    return enabled && pressed_at.has_value() && pressed_at.value() < t;
+                }
+
                 void abort_isr_event() noexcept
                 {
                     std::lock_guard lock(gpio_mtx);
@@ -229,7 +238,8 @@ namespace pitar
                 }
 
             protected:
-                virtual void update_state(const std::unique_lock<std::mutex>&) override
+                virtual void update_state(const std::unique_lock<std::mutex>&,
+                                          const clock::time_point now) override
                 {
                     if (!enabled)
                         return;
@@ -242,8 +252,6 @@ namespace pitar
                         logging::debug("Indeterminate button state for {}", name);
                         return;
                     }
-
-                    const auto now = clock::now();
 
                     if (current_value >= 0.5) // currently pressed
                     {
@@ -264,7 +272,7 @@ namespace pitar
                             {
                                 isr_triggered = true;
                                 events::add_event(events::ButtonPressedEvent{
-                                    event_button, fmt::to_ms(0), now, std::nullopt});
+                                    event_button, std::chrono::milliseconds{0}, now, std::nullopt});
                             }
                         }
                         // cancel any pending release
@@ -275,15 +283,10 @@ namespace pitar
                     {
                         if (pressed_at.has_value())
                         {
-                            if (!first_released.has_value()) // pressed -> unpressed
-                            {
-                                // initial release (start waiting for debounce period to finish)
+                            if (!first_released.has_value())
                                 first_released = now;
-                            }
-                            else if (!released_at.has_value() &&
-                                     now - first_released.value() >= BTN_DEBOUNCE)
+                            else if (now - first_released.value() >= BTN_DEBOUNCE)
                             {
-                                // debounce period completed - consider button released
                                 released_at = now;
                                 if (trigger == Trigger::OnRelease && !isr_triggered)
                                 {
@@ -292,11 +295,16 @@ namespace pitar
                                         event_button, fmt::to_ms(now - pressed_at.value()),
                                         pressed_at.value(), now});
                                 }
+                                pressed_at.reset(); // the press is over
                             }
                         }
-                        // cancel any pending press
-                        first_pressed.reset();
-                        pressed = false;
+
+                        // only once there's no press, or its release is confirmed
+                        if (!pressed_at.has_value())
+                        {
+                            first_pressed.reset();
+                            pressed = false;
+                        }
                     }
                 }
 
@@ -375,7 +383,8 @@ namespace pitar
             protected:
                 // Read the current ADC value for this potentiometer. If the value has changed since
                 // the last read, trigger the ISR handler
-                virtual void update_state(const std::unique_lock<std::mutex>&) override
+                virtual void update_state(const std::unique_lock<std::mutex>&,
+                                          const clock::time_point) override
                 {
                     if (!enabled)
                         return;
@@ -459,14 +468,16 @@ namespace pitar
                     {
                         std::unique_lock lock(gpio_mtx);
 
-                        auto do_update_channels = [&lock]<typename R>(R& channels)
+                        auto now = std::chrono::steady_clock::now();
+
+                        auto do_update_channels = [&lock, &now]<typename R>(R& channels)
                             requires std::derived_from<std::ranges::range_value_t<R>, AnalogChannel>
                         {
                             for (auto& ch : channels)
                             {
                                 try
                                 {
-                                    ch.update_state(lock);
+                                    ch.update_state(lock, now);
                                 }
                                 catch (...)
                                 {
