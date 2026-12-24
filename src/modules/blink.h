@@ -150,8 +150,12 @@ namespace pitar
         inline void init() noexcept
         {
             // check if pipedald has access to the Pi's power LED
-            if (::access("/sys/class/leds/PWR/trigger", W_OK) != 0)
+            if (::access("/sys/class/leds/PWR/trigger", W_OK) == 0)
+                power_led_reset(); // ensure we start with speed::None
+            else
             {
+                // permission denied - log the error
+
                 int err = errno; // save the error code
 
                 // try to retrieve the username the process is running under (for the error
@@ -171,7 +175,8 @@ namespace pitar
                 const int rc = getpwuid_r(uid, &pwd, buf.data(), buf.size(), &result);
                 if (rc != 0 || result == nullptr)
                     username = std::format("{}", uid); // error, or no passwd entry for this UID
-                username = std::string(pwd.pw_name);
+                else
+                    username = std::string(pwd.pw_name);
 
                 logging::error("Failed to initialize \"Blink\" module (cannot access "
                                "/sys/class/leds/PWR/trigger as current user \"{}\" ({})). "
