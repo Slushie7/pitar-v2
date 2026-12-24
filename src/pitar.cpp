@@ -418,6 +418,10 @@ namespace pitar
 
             // invalidate any pending pedal value commits
             cancel_pending_commits();
+            pending::input_volume.reset();
+            pending::noise_gate.reset();
+            timers::commit_volume_at.reset();
+            timers::commit_noise_gate_at.reset();
 
             bool preset_name_changed = pipedal_cache::preset_name != new_preset_name;
             bool input_volume_changed = pipedal_cache::input_volume_db != new_input_volume_db;
@@ -658,7 +662,7 @@ namespace pitar
         timers::commit_noise_gate_at.reset();
 
         if (!pipedal_cache::noise_gate.exists())
-            return cancel_pending_commits();
+            ++pending::noise_gate_generation;
 
         try_do_commit(
             pending::noise_gate, pending::noise_gate_generation,
