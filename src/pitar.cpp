@@ -405,16 +405,16 @@ namespace pitar
             // if a new pedal value came from outside of Pitar, make sure PiPedal's audio host is
             // resynced to match the new pedalboard state (a previewed value from Pitar may have
             // caused a mismatch)
-            auto current_commit_gen = pending::input_volume_generation.load();
-            auto check_pending_agrees = [&resync, &current_commit_gen](
-                                            std::optional<pending::Commit>& pending,
-                                            float new_value) {
+            auto check_pending_agrees = [&resync](std::optional<pending::Commit>& pending,
+                                                  std::atomic<unsigned int>& gen, float new_value) {
                 if (!resync && pending.has_value())
-                    if (pending->generation != current_commit_gen || pending->value_db != new_value)
+                    if (pending->generation != gen.load() || pending->value_db != new_value)
                         resync = true;
             };
-            check_pending_agrees(pending::input_volume, new_input_volume_db);
-            check_pending_agrees(pending::noise_gate, new_noise_gate.threshold_db);
+            check_pending_agrees(pending::input_volume, pending::input_volume_generation,
+                                 new_input_volume_db);
+            check_pending_agrees(pending::noise_gate, pending::noise_gate_generation,
+                                 new_noise_gate.threshold_db);
 
             // invalidate any pending pedal value commits
             cancel_pending_commits();
@@ -514,13 +514,11 @@ namespace pitar
 
                 auto do_nudge = [&nudge_by](float initial_val,
                                             std::optional<pending::Commit>& pending_commit,
+                                            std::atomic<unsigned int>& gen,
                                             const AnalogRange& val_range, auto preview_fn) {
                     // get the value to nudge
-                    if (pending_commit.has_value() &&
-                        pending_commit->generation == pending::input_volume_generation.load())
-                    {
+                    if (pending_commit.has_value() && pending_commit->generation == gen.load())
                         initial_val = pending_commit->value_db;
-                    }
                     // nudge and clamp to value's min/max range
                     const float nudged =
                         std::clamp(initial_val + nudge_by, val_range.TRUE_MIN, val_range.TRUE_MAX);
@@ -530,8 +528,8 @@ namespace pitar
 
                 if (current_mode == Mode::InputVolume)
                 {
-                    do_nudge(pipedal_cache::input_volume_db, pending::input_volume, RANGE_INPUT_VOL,
-                             preview_input_vol);
+                    do_nudge(pipedal_cache::input_volume_db, pending::input_volume,
+                             pending::input_volume_generation, RANGE_INPUT_VOL, preview_input_vol);
                 }
                 else if (current_mode == Mode::NoiseGate)
                 {
@@ -540,7 +538,7 @@ namespace pitar
                         return;
 
                     do_nudge(pipedal_cache::noise_gate.threshold_db, pending::noise_gate,
-                             RANGE_NOISE_GATE, preview_noise_gate);
+                             pending::noise_gate_generation, RANGE_NOISE_GATE, preview_noise_gate);
                 }
             }
         }
