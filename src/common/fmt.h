@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <source_location>
 #include <stdexcept>
@@ -10,23 +11,29 @@ namespace pitar
 {
     namespace fmt
     {
-        inline constexpr std::chrono::seconds to_sec(auto duration) noexcept
+        namespace detail
         {
-            return std::chrono::duration_cast<std::chrono::seconds>(duration);
-        }
+            template <typename T> struct DurationConv
+            {
+                constexpr T operator()(auto duration) noexcept
+                {
+                    return std::chrono::duration_cast<T>(duration);
+                }
 
-        inline constexpr std::chrono::milliseconds to_ms(auto duration) noexcept
-        {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(duration);
-        }
+                constexpr T operator()(std::integral auto count) noexcept
+                {
+                    return T{count};
+                }
+            };
+        } // namespace detail
 
-        inline constexpr std::chrono::milliseconds to_ms(int count) noexcept
-        {
-            return std::chrono::milliseconds{count};
-        }
+        inline detail::DurationConv<std::chrono::seconds> to_sec;
+        inline detail::DurationConv<std::chrono::milliseconds> to_ms;
+        inline detail::DurationConv<std::chrono::microseconds> to_us;
+        inline detail::DurationConv<std::chrono::nanoseconds> to_ns;
 
         inline constexpr void str_join(std::string& dest, std::string_view msg,
-                                         std::string_view sep = "; ")
+                                       std::string_view sep = "; ")
         {
             if (msg.empty())
                 // nothing to add

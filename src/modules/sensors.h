@@ -50,7 +50,9 @@ namespace pitar
                 {
                     gpio::poll_channels();
                     next_gpio_poll += GPIO_POLL_PERIOD;
+
 #ifdef PITAR_DEBUG
+                    // track the amount of time spent in gpio::poll_channels()
                     auto loop_end = clock::now();
                     gpio_bench::time_spent += loop_end - now;
                     ++gpio_bench::loop_count;
@@ -64,28 +66,17 @@ namespace pitar
                         const auto channels_polled = gpio_bench::loop_count * n_channels;
                         const auto time_per_channel = gpio_bench::time_spent / channels_polled;
                         const auto frac_in_poll_channels =
-                            static_cast<double>(
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                    gpio_bench::time_spent)
-                                    .count()) /
-                            static_cast<double>(
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(since_last)
-                                    .count());
-                        const auto exec_percentage =
-                            std::format("{:.1f}", frac_in_poll_channels * 100.0);
+                            static_cast<double>(fmt::to_ns(gpio_bench::time_spent).count()) /
+                            static_cast<double>(fmt::to_ns(since_last).count());
                         logging::debug(
                             "GPIO benchmark results:\n"
                             "  Time since last results: {}\n"
                             "  Channels polled: {}\n"
                             "  Time per channel poll: {}\n"
                             "  Time spent calling gpio::poll_channels: {}\n"
-                            "  Percent time spent in gpio::poll_channels: {}%",
-                            std::chrono::duration_cast<std::chrono::seconds>(since_last),
-                            channels_polled,
-                            std::chrono::duration_cast<std::chrono::microseconds>(time_per_channel),
-                            std::chrono::duration_cast<std::chrono::milliseconds>(
-                                gpio_bench::time_spent),
-                            exec_percentage);
+                            "  Percent time spent in gpio::poll_channels: {:.1f}%",
+                            fmt::to_sec(since_last), channels_polled, fmt::to_us(time_per_channel),
+                            fmt::to_ms(gpio_bench::time_spent), frac_in_poll_channels * 100.0);
                         // reset the perf benchmark's state
                         gpio_bench::bench_start = loop_end;
                         gpio_bench::loop_count = 0;

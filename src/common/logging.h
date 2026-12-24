@@ -150,17 +150,13 @@ namespace pitar
                                                    ? std::format("{} ({})", title, message)
                                                    : std::string(title);
                     if (dt < std::chrono::microseconds{1})
-                        debug("{}: {}", prefix,
-                              std::chrono::duration_cast<std::chrono::nanoseconds>(dt));
+                        debug("{}: {}", prefix, fmt::to_ns(dt));
                     else if (dt < std::chrono::milliseconds{1})
-                        debug("{}: {}", prefix,
-                              std::chrono::duration_cast<std::chrono::microseconds>(dt));
+                        debug("{}: {}", prefix, fmt::to_us(dt));
                     else if (dt < std::chrono::seconds{1})
-                        debug("{}: {}", prefix,
-                              std::chrono::duration_cast<std::chrono::milliseconds>(dt));
+                        debug("{}: {}", prefix, fmt::to_ms(dt));
                     else
-                        debug("{}: {}", prefix,
-                              std::chrono::duration_cast<std::chrono::seconds>(dt));
+                        debug("{}: {}", prefix, fmt::to_sec(dt));
                 }
             }
         };
