@@ -24,8 +24,8 @@ namespace pitar
             inline std::thread& sensors_thread = *new std::thread;
             inline std::condition_variable& sensors_cv = *new std::condition_variable;
 
-            inline constexpr auto GPIO_POLL_PERIOD = std::chrono::milliseconds(25);
-            inline constexpr auto BATTERY_READ_PERIOD = std::chrono::milliseconds(15000);
+            inline constexpr auto GPIO_POLL_PERIOD = std::chrono::milliseconds{10};
+            inline constexpr auto BATTERY_READ_PERIOD = std::chrono::seconds{15};
 
             inline auto next_wake = std::chrono::steady_clock::now();
             inline auto next_gpio_poll = next_wake;
