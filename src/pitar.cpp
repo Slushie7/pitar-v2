@@ -378,19 +378,18 @@ namespace pitar
                 std::lock_guard lock(*pipedal_mtx);
                 if (pending_var->generation == commit_gen_var.load())
                     pipedal_action();
-                // note: unlike in try_do_preview, don't set update_screen here - PiPedal will call
-                // into Pitar via on_pedal_value_changed after the new value has been applied
             }
             catch (...)
             {
                 logging::error("Call to {} failed ({})", action_fn_name, fmt::ex_what());
             }
-        }
 
-        pending_var.reset();
+            pending_var.reset();
+            update_screen = true;
+        }
     }
 
-    static void pedal_or_pedalboard_changed(bool resync)
+    static void pedal_or_pedalboard_changed(bool pedalboard_replaced)
     {
         try
         {
@@ -405,11 +404,11 @@ namespace pitar
             // if a new pedal value came from outside of Pitar, make sure PiPedal's audio host is
             // resynced to match the new pedalboard state (a previewed value from Pitar may have
             // caused a mismatch)
-            auto check_pending_agrees = [&resync](std::optional<pending::Commit>& pending,
+            auto check_pending_agrees = [&pedalboard_replaced](std::optional<pending::Commit>& pending,
                                                   std::atomic<unsigned int>& gen, float new_value) {
-                if (!resync && pending.has_value())
+                if (!pedalboard_replaced && pending.has_value())
                     if (pending->generation != gen.load() || pending->value_db != new_value)
-                        resync = true;
+                        pedalboard_replaced = true;
             };
             check_pending_agrees(pending::input_volume, pending::input_volume_generation,
                                  new_input_volume_db);
@@ -432,7 +431,7 @@ namespace pitar
             pipedal_cache::input_volume_db = new_input_volume_db;
             pipedal_cache::noise_gate = new_noise_gate;
 
-            if (resync)
+            if (pedalboard_replaced)
             {
                 // resync PiPedal's audio host to wipe out Pitar's previewed pedal values
                 preview_input_vol(pipedal_cache::input_volume_db, false);
@@ -653,7 +652,10 @@ namespace pitar
 
         try_do_commit(
             pending::input_volume, pending::input_volume_generation,
-            [] { pipedal_model->SetInputVolume(pending::input_volume->value_db); },
+            [] {
+                pipedal_model->SetInputVolume(pending::input_volume->value_db);
+                pipedal_cache::input_volume_db = pending::input_volume->value_db;
+            },
             "SetInputVolume");
     }
 
@@ -669,6 +671,7 @@ namespace pitar
             [] {
                 pipedal_model->SetControl(-1, pipedal_cache::noise_gate.instance_id, "threshold",
                                           pending::noise_gate->value_db);
+                pipedal_cache::noise_gate.threshold_db = pending::noise_gate->value_db;
             },
             "SetControl");
     }
