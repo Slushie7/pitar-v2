@@ -401,45 +401,48 @@ namespace pitar
             auto new_input_volume_db = pb.input_volume_db();
             auto new_noise_gate = find_noise_gate(pb);
 
-            // if a new pedal value came from outside of Pitar, make sure PiPedal's audio host is
-            // resynced to match the new pedalboard state (a previewed value from Pitar may have
-            // caused a mismatch)
-            auto check_pending_agrees = [&pedalboard_replaced](std::optional<pending::Commit>& pending,
-                                                  std::atomic<unsigned int>& gen, float new_value) {
-                if (!pedalboard_replaced && pending.has_value())
-                    if (pending->generation != gen.load() || pending->value_db != new_value)
-                        pedalboard_replaced = true;
+            const bool preset_name_changed = pipedal_cache::preset_name != new_preset_name;
+            const bool input_volume_changed = pipedal_cache::input_volume_db != new_input_volume_db;
+            const bool noise_gate_changed = pipedal_cache::noise_gate != new_noise_gate;
+
+            // cancels a pending commit. returns true if there was one
+            auto drop_pending = [](std::optional<pending::Commit>& pending,
+                                   std::optional<clock::time_point>& timer) {
+                const bool had_pending = pending.has_value();
+                pending.reset();
+                timer.reset();
+                return had_pending;
             };
-            check_pending_agrees(pending::input_volume, pending::input_volume_generation,
-                                 new_input_volume_db);
-            check_pending_agrees(pending::noise_gate, pending::noise_gate_generation,
-                                 new_noise_gate.threshold_db);
 
-            // invalidate any pending pedal value commits
-            cancel_pending_commits();
-            pending::input_volume.reset();
-            pending::noise_gate.reset();
-            timers::commit_volume_at.reset();
-            timers::commit_noise_gate_at.reset();
+            // only drop a pending value if that value was changed from outside of Pitar, or if the
+            // whole pedalboard was replaced. (Pitar's own commits update pipedal_cache, so they
+            // don't show up as changes here)
+            bool volume_dropped = false;
+            bool gate_dropped = false;
+            if (pedalboard_replaced || input_volume_changed)
+                volume_dropped = drop_pending(pending::input_volume, timers::commit_volume_at);
+            if (pedalboard_replaced || noise_gate_changed)
+                gate_dropped = drop_pending(pending::noise_gate, timers::commit_noise_gate_at);
 
-            bool preset_name_changed = pipedal_cache::preset_name != new_preset_name;
-            bool input_volume_changed = pipedal_cache::input_volume_db != new_input_volume_db;
-            bool noise_gate_changed = pipedal_cache::noise_gate != new_noise_gate;
+            // if the previewed gate is no longer the active one (e.g. it was bypassed), restore its
+            // threshold while it's still cached
+            if (gate_dropped && !pedalboard_replaced &&
+                pipedal_cache::noise_gate.instance_id != new_noise_gate.instance_id)
+                preview_noise_gate(pipedal_cache::noise_gate.threshold_db, false);
 
             // cache the new values
             pipedal_cache::preset_name = new_preset_name;
             pipedal_cache::input_volume_db = new_input_volume_db;
             pipedal_cache::noise_gate = new_noise_gate;
 
-            if (pedalboard_replaced)
-            {
-                // resync PiPedal's audio host to wipe out Pitar's previewed pedal values
+            // resync PiPedal's audio host to wipe out Pitar's previewed pedal values
+            if (pedalboard_replaced || volume_dropped)
                 preview_input_vol(pipedal_cache::input_volume_db, false);
+            if (pedalboard_replaced || gate_dropped)
                 preview_noise_gate(pipedal_cache::noise_gate.threshold_db, false);
-            }
 
             if ((current_mode == Mode::PresetsTelemetry && preset_name_changed) ||
-                (current_mode == Mode::InputVolume || input_volume_changed) ||
+                (current_mode == Mode::InputVolume && input_volume_changed) ||
                 (current_mode == Mode::NoiseGate && noise_gate_changed))
             {
                 // set the flag so the worker will update the EPD before completing its iteration
