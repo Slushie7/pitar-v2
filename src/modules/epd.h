@@ -72,7 +72,8 @@ namespace pitar
 
                             if (retry_after.has_value())
                                 epd_cv.wait_for(lock, retry_after.value(), [] {
-                                    return !display.is_initialized() || teardown_requested;
+                                    return !display.is_initialized() || screen_updated ||
+                                           teardown_requested;
                                 });
                             else
                                 epd_cv.wait(lock, [&last_was_alert] {
@@ -95,8 +96,12 @@ namespace pitar
                                 break;
                             }
 
+                            // update our flags
                             final_render =
                                 teardown_requested; // display the final screen before exiting
+                            if (screen_updated)
+                                // newly-pushed screen resets the retry timer
+                                retry_after.reset();
                             screen_updated = false;
                             last_was_alert = false;
 
@@ -272,6 +277,8 @@ namespace pitar
                         if (!oldest->allow_partial_refresh && !detail::alert_queue.empty())
                             detail::alert_queue.front()->allow_partial_refresh = false;
                     }
+
+                    detail::screen_updated = true;
                 }
                 detail::epd_cv.notify_one(); // wake the worker thread
             }
