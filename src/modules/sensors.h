@@ -152,8 +152,9 @@ namespace pitar
             {
                 std::unique_lock lock(detail::sensors_mtx);
 
-                module::try_stop_worker("Sensors", lock, detail::teardown_requested,
-                                        detail::sensors_cv, detail::sensors_thread);
+                if (!module::try_stop_worker("Sensors", lock, detail::teardown_requested,
+                                             detail::sensors_cv, detail::sensors_thread))
+                    return;
 
                 gpio::teardown();
                 power::teardown();

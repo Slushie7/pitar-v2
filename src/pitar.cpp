@@ -981,8 +981,9 @@ namespace pitar
             if (join_worker)
             {
                 bool t; // temp bool for try_stop_worker (main thread uses an atomic
-                        // teardown_requested)
-                module::try_stop_worker("Main", lock, t, events::events_cv, main_thread);
+                        // teardown_requested instead of module's bool)
+                if (!module::try_stop_worker("Main", lock, t, events::events_cv, main_thread))
+                    return;
             }
 
             pipedal_model = nullptr;

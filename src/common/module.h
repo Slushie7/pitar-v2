@@ -1,6 +1,5 @@
 #pragma once
 #include <condition_variable>
-#include <cstdlib>
 #include <format>
 #include <mutex>
 #include <stdexcept>
@@ -33,10 +32,11 @@ namespace pitar
             logging::error("Failed to initialize \"{}\" module ({})", worker_name, what);
         }
 
-        inline void try_stop_worker(std::string_view worker_name,
-                                    std::unique_lock<std::mutex>& lock, bool& teardown_flag,
-                                    std::condition_variable& worker_cv,
-                                    std::thread& worker_thread) noexcept
+        [[nodiscard]] inline bool try_stop_worker(std::string_view worker_name,
+                                                  std::unique_lock<std::mutex>& lock,
+                                                  bool& teardown_flag,
+                                                  std::condition_variable& worker_cv,
+                                                  std::thread& worker_thread) noexcept
         {
             teardown_flag = true;
 
@@ -51,12 +51,26 @@ namespace pitar
                 }
                 catch (...)
                 {
-                    logging::error("Failed to join \"{}\" worker thread ({}). Aborting PiPedal (no "
-                                   "recovering from failed thread join)",
-                                   worker_name, fmt::ex_what());
-                    std::abort();
+                    logging::error("Failed to join \"{}\" worker thread ({})", worker_name,
+                                   fmt::ex_what());
+
+                    if (!lock.owns_lock())
+                    {
+                        try
+                        {
+                            lock.lock();
+                        }
+                        catch (...)
+                        {
+                            logging::error("Failed to re-lock mutex ({})", fmt::ex_what());
+                        }
+                    }
+
+                    return false;
                 }
             }
+
+            return true;
         }
 
         inline void log_teardown_failure(std::string_view worker_name,

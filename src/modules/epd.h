@@ -399,8 +399,9 @@ namespace pitar
             {
                 std::unique_lock lock(detail::epd_mtx);
 
-                module::try_stop_worker("EPD", lock, detail::teardown_requested, detail::epd_cv,
-                                        detail::epd_thread);
+                if (!module::try_stop_worker("EPD", lock, detail::teardown_requested,
+                                             detail::epd_cv, detail::epd_thread))
+                    return;
 
                 try
                 {
