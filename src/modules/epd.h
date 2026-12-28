@@ -46,7 +46,7 @@ namespace pitar
             inline constexpr int MAX_PARTIALS = 5; // set to 0 to disable partial renders entirely
             inline constexpr int MAX_ALERT_ITEMS = 5;
             // worker loop will exit after this many failed renders in a row
-            inline constexpr int MAX_CONSEC_FAILED_RENDERS = 8;
+            inline constexpr int MAX_CONSEC_FAILED_RENDERS = 8; // set to 0 to disable limit
             // final render has this long to complete before worker aborts (to limit teardown time)
             inline constexpr std::chrono::milliseconds FINAL_TIMEOUT{3000};
             inline constexpr auto RETRY_AFTER_MIN = std::chrono::milliseconds{300};
@@ -85,14 +85,6 @@ namespace pitar
                             {
                                 logging::warning(
                                     "Display is not initialized - exiting worker loop");
-                                break;
-                            }
-
-                            if (consec_failed_renders > MAX_CONSEC_FAILED_RENDERS)
-                            {
-                                logging::error(
-                                    "Render to EPD failed {} times in a row - exiting worker loop",
-                                    consec_failed_renders);
                                 break;
                             }
 
@@ -210,6 +202,15 @@ namespace pitar
                                 // failed to render an alert - put it back at the front of the queue
                                 std::lock_guard lock(epd_mtx);
                                 alert_queue.push_front(std::move(alert));
+                            }
+
+                            if (MAX_CONSEC_FAILED_RENDERS > 0 &&
+                                consec_failed_renders > MAX_CONSEC_FAILED_RENDERS)
+                            {
+                                logging::error(
+                                    "Render to EPD failed {} times in a row - exiting worker loop",
+                                    consec_failed_renders);
+                                break;
                             }
                         }
 
