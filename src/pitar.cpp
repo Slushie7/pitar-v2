@@ -24,6 +24,7 @@
 #include "modules/epd.h"
 #include "modules/sensors.h"
 #include "modules/sensors/gpio.h"
+#include "modules/sensors/power.h"
 #include "pitar.h"
 
 namespace pitar
@@ -750,6 +751,11 @@ namespace pitar
 
         try
         {
+            battery_state = power::read_battery_state();
+            if (battery_state.has_value() && battery_state->is_charging)
+                // charger was plugging in prior to initiating shutdown
+                return do_shutdown_abandon(); // abort the shutdown and update the screen
+
             // tell pipedald/pipedaladmind to signal a shutdown
             if (!pipedal_model->RequestShutdown(false))
                 throw std::runtime_error("pipedaladmind refused or failed the request");
