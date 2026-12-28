@@ -126,7 +126,7 @@ namespace pitar
 
                             // determine whether or not to do a partial refresh
                             if (first_render || !to_render->allow_partial_refresh ||
-                                num_partials >= MAX_PARTIALS || retry_after.has_value())
+                                num_partials >= MAX_PARTIALS || consec_failed_renders > 0)
                             {
                                 // full render (screen flashes)
                                 partial = false;
