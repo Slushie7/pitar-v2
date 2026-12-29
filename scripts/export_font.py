@@ -445,7 +445,7 @@ def main() -> None:
     if not PITAR_SRC_DIR.is_dir():
         raise ValueError(f'"{PITAR_SRC_DIR}" is not a dir')
 
-    ssd1681_dir = PITAR_SRC_DIR / 'modules/epd/ssd1681/'
+    ssd1681_dir = PITAR_SRC_DIR / 'modules/ssd1681/'
 
     with open(ssd1681_dir / 'fonts.h', 'w', encoding='utf-8') as f:
         f.write(font_h)
