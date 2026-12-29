@@ -252,11 +252,24 @@ namespace pitar
                                 return std::string::npos;
                             };
 
+                            auto strip_bom = [](std::string s) {
+                                if (s.starts_with("\xEF\xBB\xBF"))
+                                    s.erase(0, 3);
+                                return s;
+                            };
+
                             // Returns a copy of s with leading and trailing whitespace removed
                             auto trim = [](std::string s) {
                                 constexpr const char* WHITESPACE = " \t\r";
                                 s.erase(0, s.find_first_not_of(WHITESPACE));
                                 s.erase(s.find_last_not_of(WHITESPACE) + 1);
+                                return s;
+                            };
+
+                            auto strip_comments = [find_first_unescaped](std::string s) {
+                                std::size_t comment_pos = find_first_unescaped(s, '#');
+                                if (comment_pos != std::string::npos)
+                                    s.erase(comment_pos);
                                 return s;
                             };
 
@@ -280,19 +293,23 @@ namespace pitar
                             auto options = loaded_config.as_tuple();
 
                             // read and parse the config file line-by-line
+                            bool first_line = true;
                             std::string line;
                             for (std::size_t line_num = 1; std::getline(file, line); ++line_num)
                             {
                                 try
                                 {
-                                    // try to parse the current line; on error, log and continue
+                                    // try to parse the current line: on error, log and continue
 
-                                    // strip any comments
-                                    if (std::size_t comment_pos = find_first_unescaped(line, '#');
-                                        comment_pos != std::string::npos)
-                                        line.erase(comment_pos);
+                                    // strip BOM from first line, if present
+                                    if (first_line)
+                                    {
+                                        line = strip_bom(line);
+                                        first_line = false;
+                                    }
 
-                                    // trim any leading/trailing whitespace
+                                    // strip comments; trim leading/trailing whitespace
+                                    line = strip_comments(line);
                                     line = trim(line);
 
                                     // ignore any empty/comment-only lines
@@ -300,15 +317,21 @@ namespace pitar
                                         continue;
 
                                     // split by '='
+
                                     std::size_t eq_pos = find_first_unescaped(line, '=');
                                     if (eq_pos == std::string::npos)
                                         throw std::invalid_argument(
                                             "invalid option format (must be of form \"x=y\")");
 
+                                    // string before the '='
                                     auto opt_name = unescape(trim(line.substr(0, eq_pos)));
+                                    // string after the '='
                                     auto value_str = unescape(trim(line.substr(eq_pos + 1)));
 
                                     bool unknown_key = true;
+                                    // If the option's name matches, set unknown_key to false, try
+                                    // to load the value into it, and return true. Returns false if
+                                    // the option's name does not match.
                                     auto load_if_option = [&opt_name, &value_str,
                                                            &unknown_key](auto& opt) {
                                         if (opt.get_name() != opt_name)
@@ -317,9 +340,13 @@ namespace pitar
                                         opt.load(value_str);
                                         return true;
                                     };
+                                    // try applying load_if_option to each of the Config's options
+                                    // in succession; stopping if load_if_option returns true or
+                                    // throws
                                     std::apply([&load_if_option](
                                                    auto&... opt) { (load_if_option(opt) || ...); },
                                                options);
+                                    // load_if_option returned false for all options
                                     if (unknown_key)
                                         logging::warning(
                                             "Supplied option \"{}\" on line {} does not map to "
