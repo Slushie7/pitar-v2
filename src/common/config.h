@@ -293,7 +293,6 @@ namespace pitar
                             auto options = loaded_config.as_tuple();
 
                             // read and parse the config file line-by-line
-                            bool first_line = true;
                             std::string line;
                             for (std::size_t line_num = 1; std::getline(file, line); ++line_num)
                             {
@@ -302,11 +301,8 @@ namespace pitar
                                     // try to parse the current line: on error, log and continue
 
                                     // strip BOM from first line, if present
-                                    if (first_line)
-                                    {
-                                        first_line = false;
+                                    if (line_num == 1)
                                         line = strip_bom(line);
-                                    }
 
                                     // strip comments; trim leading/trailing whitespace
                                     line = strip_comments(line);
