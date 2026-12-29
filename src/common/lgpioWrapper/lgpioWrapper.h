@@ -911,7 +911,7 @@ namespace lgpio
             if (bcm_number < 0 || static_cast<std::size_t>(bcm_number) >= pins.size())
                 throw std::length_error(std::format(
                     "Invalid BCM GPIO number \"{}\" for current GPIOChip: valid range is 0-{}",
-                    bcm_number, pins.size()));
+                    bcm_number, pins.size() - 1));
         }
 
         void close_locked() override
