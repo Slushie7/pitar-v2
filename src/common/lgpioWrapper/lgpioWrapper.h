@@ -951,6 +951,7 @@ namespace lgpio
                 // query the gpiochip's info
                 detail::lgpio_try2<lgGpioGetChipInfo>(new_handle, &chip_info);
 
+                // bounds checks
                 if (chip_info.lines <= 0)
                     throw std::runtime_error(
                         std::format("GPIOChip {} has no lines", chip_info.label));
@@ -963,10 +964,15 @@ namespace lgpio
                 try
                 {
                     // make sure the pins deque can store any valid BCM GPIO number for the chip
-                    if (pins.size() != static_cast<std::size_t>(chip_info.lines))
+                    const auto chip_lines = static_cast<std::size_t>(chip_info.lines);
+                    if (pins.size() != chip_lines)
                     {
+                        // remove any extra pins
+                        while (pins.size() > chip_lines)
+                            pins.pop_back();
+                        // add any missing pins
                         const std::uint8_t next_bcm = static_cast<std::uint8_t>(pins.size());
-                        const std::uint8_t max_bcm = static_cast<std::uint8_t>(chip_info.lines);
+                        const std::uint8_t max_bcm = static_cast<std::uint8_t>(chip_lines);
                         for (std::uint8_t bcm_number = next_bcm; bcm_number < max_bcm; ++bcm_number)
                             pins.emplace_back(Pin::PassKey{}, *this, bcm_number);
                     }
