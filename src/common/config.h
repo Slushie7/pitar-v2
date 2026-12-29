@@ -304,8 +304,8 @@ namespace pitar
                                     // strip BOM from first line, if present
                                     if (first_line)
                                     {
-                                        line = strip_bom(line);
                                         first_line = false;
+                                        line = strip_bom(line);
                                     }
 
                                     // strip comments; trim leading/trailing whitespace
