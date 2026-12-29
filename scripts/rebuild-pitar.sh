@@ -81,7 +81,7 @@ fi
 
 cd "$PIPEDAL_DIR"
 
-# --- Update check (asked up front, so you can walk away once it starts) ---
+# --- Update check ---
 step "Checking for a newer PiPedal release"
 
 current_tag="$(git describe --tags --exact-match HEAD 2>/dev/null || true)"
