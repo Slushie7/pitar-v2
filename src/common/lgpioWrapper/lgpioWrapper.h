@@ -914,16 +914,16 @@ namespace lgpio
                     bcm_number, pins.size()));
         }
 
-    public:
         void close_locked() override
         {
-            // call lgGpiochipClose()
-            BusDevice::close_locked();
-
             for (auto& pin : pins)
                 pin.reset();
+
+            // call lgGpiochipClose()
+            BusDevice::close_locked();
         }
 
+    public:
         void close() override
         {
             std::lock_guard lock(detail::handle_mtx);
@@ -945,41 +945,42 @@ namespace lgpio
             // open the gpiochip
             int new_handle = detail::lgpio_try2<lgGpiochipOpen>(dev_num);
 
-            // query the gpiochip's info
             lgChipInfo_t chip_info{};
             try
             {
+                // query the gpiochip's info
                 detail::lgpio_try2<lgGpioGetChipInfo>(new_handle, &chip_info);
-            }
-            catch (...)
-            {
-                // query failed
-                lgGpiochipClose(new_handle);
-                throw;
-            }
 
-            if (chip_info.lines <= 0)
-                throw std::runtime_error(std::format("GPIOChip {} has no lines", chip_info.label));
-            if (chip_info.lines > std::numeric_limits<std::uint8_t>::max())
-                throw std::runtime_error(std::format(
-                    "GPIOChip {} has too many lines for lgpioWrapper (lines={}, max={})",
-                    chip_info.label, chip_info.lines, std::numeric_limits<std::uint8_t>::max()));
+                if (chip_info.lines <= 0)
+                    throw std::runtime_error(
+                        std::format("GPIOChip {} has no lines", chip_info.label));
+                if (chip_info.lines > std::numeric_limits<std::uint8_t>::max())
+                    throw std::runtime_error(std::format(
+                        "GPIOChip {} has too many lines for lgpioWrapper (lines={}, max={})",
+                        chip_info.label, chip_info.lines,
+                        std::numeric_limits<std::uint8_t>::max()));
 
-            try
-            {
-                // make sure the pins deque can store any valid BCM GPIO number for the chip
-                if (pins.size() != static_cast<std::size_t>(chip_info.lines))
+                try
                 {
-                    const std::uint8_t next_bcm = static_cast<std::uint8_t>(pins.size());
-                    const std::uint8_t max_bcm = static_cast<std::uint8_t>(chip_info.lines);
-                    for (std::uint8_t bcm_number = next_bcm; bcm_number < max_bcm; ++bcm_number)
-                        pins.emplace_back(Pin::PassKey{}, *this, bcm_number);
+                    // make sure the pins deque can store any valid BCM GPIO number for the chip
+                    if (pins.size() != static_cast<std::size_t>(chip_info.lines))
+                    {
+                        const std::uint8_t next_bcm = static_cast<std::uint8_t>(pins.size());
+                        const std::uint8_t max_bcm = static_cast<std::uint8_t>(chip_info.lines);
+                        for (std::uint8_t bcm_number = next_bcm; bcm_number < max_bcm; ++bcm_number)
+                            pins.emplace_back(Pin::PassKey{}, *this, bcm_number);
+                    }
+                }
+                catch (...)
+                {
+                    throw std::runtime_error(
+                        std::format("Failed to initialize pins deque ({})", pitar::fmt::ex_what()));
                 }
             }
             catch (...)
             {
-                throw std::runtime_error(
-                    std::format("Failed to initialize pins deque ({})", pitar::fmt::ex_what()));
+                lgGpiochipClose(new_handle);
+                throw;
             }
 
             name = chip_info.name;
@@ -990,8 +991,10 @@ namespace lgpio
         void open_by_label(std::string_view label_, int max_gpiochip = 16)
         {
             for (int dev_num = 0; dev_num < max_gpiochip; ++dev_num)
+            {
                 if (detail::read_chip_label(dev_num) == label_)
                     return open(dev_num);
+            }
 
             throw std::runtime_error(
                 std::format("No GPIOChip with label \"{}\" could be found", label_));
